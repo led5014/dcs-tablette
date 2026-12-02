@@ -358,7 +358,68 @@ dossier de kneeboard. Un ancien cookie (« fc3 ») garde le premier. Kneeboard
 la mission ; le dossier de DCS retenu (`capture.dossier_dcs_retenu`,
 `dossier_dcs.txt`) pour les avoir DCS fermé ; ☆ et le carnet « ★ Favoris »,
 retenus dans le navigateur de chaque tablette (carnet et rang de la page).
-Pas fait : les planches annotables depuis la tablette, demandées aussi.
+Les planches annotables, demandées aussi : en 2.1.0, ci-dessous.
+
+Le kneeboard à la main (2.1.0, 02/12/2026). Même pilote, fil « Les
+planchettes » du forum : « faire des planchettes éditables depuis
+l'application tout en étant en jeu ». Tickets 2.1.0 sur GitHub.
+
+- **Les bonnes pages pour l'appareil** (`kneeboard.py`) : dans l'ordre
+  d'`init.lua` du kneeboard de DCS (relu le 02/12/2026) — mission, module,
+  `KNEEBOARD/indicator/CUSTOM/<appareil>` de DCS, `Saved
+  Games\DCS\Kneeboard\<appareil>`, puis `CUSTOM` et `Kneeboard` sans
+  appareil. Le module est retrouvé même quand `make_flyable` nomme
+  l'appareil par une variable (`local flyable_ID = "AH-64D_BLK_II"` :
+  l'Apache, le MiG-29, dont les pages manquaient), commentaires Lua ôtés
+  (`cockpits`). Chaque page a un titre (« 01_VAD_UG5X_Kobuleti » → « VAD UG5X
+  Kobuleti », `titre_de_page`) et une provenance (Mission, Module, DCS, Tes
+  pages, Carte), dans `/api/kneeboard` (`details`). Un dossier de
+  `Kneeboard` qui ressemble à l'appareil sans porter son nom DCS (« F-18 »,
+  « Hornet » pour FA-18C_hornet) est signalé avec le nom à lui donner
+  (`dossiers_mal_nommes`, `/api/kneeboard/rangement`). Les carnets suivent
+  DCS quand il change d'appareil, et sont relus toutes les 15 s (pages
+  ajoutées pendant le vol).
+- **Manipuler** (`app.js`) : la page et ses traits forment une feuille,
+  zoomée jusqu'à × 6 (pincer, double appui, molette), déplacée à deux
+  doigts (ou à un hors annotation), tournée d'un quart de tour (↻, retenu par
+  page), en mode nuit (◐, couleurs inversées). Zoomée, un bouton donne le
+  taux et ramène la page entière. Sommaire (le numéro de page) : vignettes
+  JPEG du carnet (`?vignette=1`, gardées en mémoire), et une recherche dans
+  tous les carnets (« Batumi », « ILS »), accents ignorés. Les favoris
+  retrouvent une page par son nom, plus par son rang.
+- **Annoter** (✎, `annotations.py`) : stylo, surligneur (35 %, ne fonce pas
+  sur lui-même), gomme (par trait) ; six couleurs, trois épaisseurs ;
+  annuler, rétablir, effacer (deux appuis). Un doigt écrit, deux zooment ;
+  avec un stylet, le doigt ne fait que déplacer (paume posée sans risque).
+  Les traits, en coordonnées relatives à la page, sont gardés sur le PC
+  (`%LOCALAPPDATA%\DCS-Tablette\annotations`, un JSON par page) pour toutes
+  les tablettes, `PUT` une demi-seconde après le dernier trait. Une page est
+  reconnue à l'empreinte de son contenu : la planche d'une mission garde ses
+  notes d'un vol à l'autre, même jouée depuis tempMission.miz ou un `.trk`.
+  Bornes vérifiées (`valider` : 3 000 traits, 200 000 points).
+- **Bloc-notes** (carnet « Bloc-notes ») : pages lignées, quadrillées,
+  blanches (＋, et au sommaire), jamais vide ; 📷 sur le kneeboard en direct
+  y met la page que DCS affiche (carte de la mission, points), à annoter.
+  Pages dans `%LOCALAPPDATA%\DCS-Tablette\bloc-notes`, notes par numéro.
+- **Envoyer dans DCS** : la page et ses traits en une image
+  (`annotations.rendre`), déposée dans `Saved
+  Games\DCS\Kneeboard\<appareil>\DCS-Tablette - <titre>.png`, que DCS lit
+  au chargement du cockpit : visible au prochain chargement de la mission
+  ou changement de place, pas pendant le vol en cours. Le carnet « Envoyées à
+  DCS » les montre ; ✕ les retire (seulement celles de la tablette).
+  Rien d'écrit dans le dossier de DCS : le contrôle d'intégrité du
+  multijoueur n'est pas touché.
+- **API** : `GET/PUT /api/kneeboard/<carnet>/<rang>/annotations`,
+  `POST …/dcs`, `DELETE /api/kneeboard/envoyees/<rang>`, `POST
+  /api/bloc-notes` (`{"fond": "lignes" | "quadrille" | "blanc" |
+  "instantane"}`), `DELETE /api/bloc-notes/<rang>`. Les POST exigent un corps
+  JSON, comme le diagnostic.
+
+Vérifié : tests du serveur (`TestKneeboardAnnote`), et la page dans un
+navigateur en 1180 × 820 sur un Saved Games d'essai (sommaire, recherche,
+traits sous le doigt à 212 %, annuler, page entière, rotation, nuit, envoi
+relu en PNG, bloc-notes, instantané). Pas encore sur un iPad au stylet, ni
+la page envoyée relue dans DCS.
 
 Réglages des écrans (`filtres.py`, 31/10/2026 ; demande : « augmenter le
 grain, un filtre par-dessus qui gère aussi la lum, plus grand panel de
@@ -516,13 +577,17 @@ cadrans, et la page redemande les siens quand elle change.
   - « Kneeboard de l'avion », par défaut : les fichiers que DCS met dans le
     kneeboard de l'appareil piloté — mission en cours (`.miz`, ou `.trk` en
     multijoueur : vu dans dcs.log, DCS y charge la mission du serveur), pages
-    du module, `Saved Games\DCS\Kneeboard\<appareil>` puis `Kneeboard\` ;
+    du module, `CUSTOM` de DCS, `Saved Games\DCS\Kneeboard\<appareil>` puis
+    `Kneeboard\` ;
+  - « Bloc-notes » : les pages de la tablette, à écrire (2.1.0) ;
+  - « Envoyées à DCS » : les pages annotées renvoyées dans DCS (2.1.0) ;
   - « Cartes : <carte> » : planches de la carte de la mission
-    (`Mods/terrains/<carte>/Kneeboard`, 53 pour le Caucase) ;
+    (`Mods/terrains/<carte>/Kneeboard`, 53 pour le Caucase), puis des autres ;
   - les autres missions du dossier Missions.
   Dossier de DCS lu sur le DCS.exe qui tourne ; module et carte retrouvés par
-  leurs `entry.lua` (`make_flyable('<appareil>'`, `local self_ID = "<carte>"`).
-  DDS, TGA, BMP convertis en PNG.
+  leurs `entry.lua` (`make_flyable(…)`, variables comprises, `local self_ID =
+  "<carte>"`). DDS, TGA, BMP convertis en PNG. Zoom, sommaire, annotations :
+  « Le kneeboard à la main » plus haut.
 - **Kneeboard DCS sur PC ou tablette** (onglet Kneeboard) : où va le
   kneeboard quand on l'ouvre dans DCS (RShift+K, K).
   - PC : une fenêtre miroir le recopie en bas à droite de l'écran principal

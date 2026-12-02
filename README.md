@@ -44,6 +44,8 @@ l'affiche : iPad, tablette Android, téléphone, navigateur d'un autre PC.
   direct. Au choix, la touche kneeboard de DCS l'affiche sur le PC comme
   d'habitude, ou sur la tablette, qui bascule alors d'elle-même dessus — et
   dans ce mode, l'ouvrir sur la tablette l'ouvre dans DCS, sans clavier.
+  Les pages se zooment, se tournent, s'annotent au doigt ou au stylet, et
+  partent annotées dans le kneeboard de DCS ; un bloc-notes en plus.
 - **Toutes les tailles d'écran** : la page ne propose que les dispositions
   qui restent confortables au doigt sur l'écran utilisé — un ou deux écrans
   sur un téléphone, trois sur une tablette en paysage, toute la planche sur
@@ -286,6 +288,27 @@ Dans l'onglet **Kneeboard** : les pages de l'avion, les planches de la carte
 de la mission puis celles de toutes les cartes installées (aérodromes), les
 autres missions. ☆ met une page dans le carnet **★ Favoris**, juste après le
 kneeboard de DCS (retenu sur chaque tablette).
+
+- **Zoomer, déplacer** : pincer à deux doigts, double appui, ou la molette ;
+  le taux affiché en bas ramène la page entière. ↻ tourne la page d'un quart
+  de tour (retenu pour cette page), ◐ passe en mode nuit.
+- **Sommaire** : le numéro de page ouvre les vignettes du carnet, et une
+  recherche dans tous les carnets (« Batumi », « ILS »).
+- **Annoter** : ✎ ouvre les outils — stylo, surligneur, gomme, couleurs,
+  épaisseurs, annuler. Un doigt écrit, deux zooment ; avec un stylet, le
+  doigt ne fait que déplacer la page. Les notes sont gardées sur le PC, pour
+  toutes les tablettes, et une planche de mission retrouve les siennes au
+  vol suivant.
+- **Bloc-notes** : des pages lignées, quadrillées ou blanches (＋). Sur le
+  kneeboard de DCS en direct, 📷 y met la page affichée (carte de la mission,
+  points) pour l'annoter.
+- **Envoyer dans DCS** : la page et ses notes rejoignent le kneeboard de
+  l'appareil dans DCS (`Saved Games\DCS\Kneeboard\<appareil>`), visibles au
+  prochain chargement de la mission. Le carnet « Envoyées à DCS » permet de
+  les retirer.
+- Vos propres pages vont dans `Saved Games\DCS\Kneeboard\<appareil>`, sous
+  le nom DCS exact (`FA-18C_hornet`, pas `F-18`) : le sommaire le rappelle,
+  et signale un dossier mal nommé.
 
 ## Diagnostic
 

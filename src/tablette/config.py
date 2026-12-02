@@ -118,3 +118,9 @@ class Config:
     port_web: int = PORT_WEB
     port_ordres: int = PORT_ORDRES
     port_etat: int = PORT_ETAT
+    # Ce que la tablette garde elle-même (annotations, bloc-notes) :
+    # %LOCALAPPDATA%/DCS-Tablette quand rien n'est donné.
+    donnees: Optional[Path] = None
+
+    def dossier_donnees(self) -> Path:
+        return self.donnees or fichier_choix().parent

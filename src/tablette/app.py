@@ -21,11 +21,14 @@ from urllib.parse import quote
 from fastapi import Body, Cookie, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 
-from . import VERSION, appareils, ded, filtres, instruments, langues, planche
+from PIL import Image
+
+from . import VERSION, annotations, appareils, ded, filtres, instruments, langues, planche
 from .appareils import ROGNAGE, Profil, f16c
 from .config import PAGE_ECRANS, Config
 from .dcs import PontDCS
-from .kneeboard import lire_page, lister_carnets, trouver
+from .kneeboard import (Carnet, appareils_installes, dossiers_mal_nommes, lire_page,
+                        lister_carnets, pages_envoyees, titre_de_page, trouver)
 from .langues import Texte, dans, raison
 from .miroir import AffichageKneeboard
 from .video import KNEEBOARD, PasDImage, Video
@@ -41,6 +44,8 @@ journal = logging.getLogger("tablette")
 _SANS_CACHE = {"Cache-Control": "no-cache, must-revalidate"}
 
 PAGE_SUIVANTE, PAGE_PRECEDENTE = 3001, 3002     # communes à tous les kneeboards
+# Carnets de la tablette elle-même, à côté de ceux de DCS (kneeboard.py).
+BLOC, ENVOYEES = "bloc", "envoyees"
 
 # Cookie de la page : l'appareil choisi à la main dans son menu (absent :
 # automatique). Un cookie plutôt qu'un réglage du serveur : chaque tablette ou
@@ -113,6 +118,7 @@ def create_app(cfg: Optional[Config] = None, pont: Optional[PontDCS] = None,
     video = video or Video(cfg.saved_games, appareil=pont.dernier_appareil)
     affichage = affichage or AffichageKneeboard()
     table_ded = table_ded or ded.TableDED()
+    papiers = annotations.Carnets(cfg.dossier_donnees())
     if dossier_dcs is None:
         # Windows seulement : chargé à la demande. Le dernier vu, même DCS fermé.
         from .capture import dossier_dcs_retenu as dossier_dcs
@@ -583,25 +589,172 @@ def create_app(cfg: Optional[Config] = None, pont: Optional[PontDCS] = None,
                      "" if envoye else " — " + Texte("envoi impossible"))
         return {"envoye": envoye}
 
+    # ------------------------------------------------------------ kneeboard
+    # Les carnets de l'appareil (kneeboard.py), puis le bloc-notes et les
+    # pages renvoyées dans DCS (annotations.py).
+
+    def tous_les_carnets(appareil: str) -> List[Carnet]:
+        carnets = lister_carnets(cfg.saved_games, appareil, dcs())
+        bloc = Carnet(BLOC, Texte("Bloc-notes"), list(papiers.feuilles()), [BLOC])
+        carnets.insert(1 if carnets and carnets[0].id == "avion" else 0, bloc)
+        envoyees = pages_envoyees(cfg.saved_games, appareil)
+        if envoyees:
+            carnets.insert(2 if carnets[0].id == "avion" else 1,
+                           Carnet(ENVOYEES, Texte("Envoyées à DCS"), envoyees, [ENVOYEES]))
+        return carnets
+
+    def page_de(carnet_id: str, rang: int, choix: Optional[str],
+                langue: str) -> Tuple[Carnet, str]:
+        """Le carnet et l'appareil d'une page qui existe ; 404 sinon."""
+        appareil = actif(choix)[1]
+        carnet = trouver(tous_les_carnets(appareil), carnet_id)
+        if carnet is None or not 0 <= rang < len(carnet.pages):
+            raise refus(404, Texte("page introuvable"), langue)
+        return carnet, appareil
+
+    def titre_pour(carnet: Carnet, rang: int) -> str:
+        if carnet.id == BLOC:
+            return f"Notes {rang + 1}"
+        return titre_de_page(carnet.pages[rang])
+
     @app.get("/api/kneeboard")
     def kneeboard(choix: Optional[str] = Cookie(None, alias=CHOIX),
                   langue: str = Depends(langue_de)) -> List[Dict]:
-        carnets = lister_carnets(cfg.saved_games, actif(choix)[1], dcs())
+        carnets = tous_les_carnets(actif(choix)[1])
         return [{"id": c.id, "titre": dans(c.titre, langue), "pages": len(c.pages),
-                 "url": f"/api/kneeboard/{quote(c.id, safe='')}"} for c in carnets]
+                 "url": f"/api/kneeboard/{quote(c.id, safe='')}",
+                 "details": [{"nom": c.nom(i), "titre": titre_pour(c, i),
+                              "source": c.provenance(i)} for i in range(len(c.pages))]}
+                for c in carnets]
+
+    @app.get("/api/kneeboard/rangement")
+    def rangement(choix: Optional[str] = Cookie(None, alias=CHOIX)) -> Dict:
+        """Où mettre ses propres pages pour cet appareil, et les dossiers qui
+        y ressemblent sans porter le nom que DCS lit."""
+        appareil = actif(choix)[1]
+        connus = {n for p in appareils.PROFILS for n in p.noms_dcs}
+        if dcs():
+            connus |= set(appareils_installes(dcs()))
+        saved = cfg.saved_games
+        return {"appareil": appareil,
+                "dossier": "\\".join((saved.parent.name, saved.name, "Kneeboard", appareil)),
+                "mal_nommes": dossiers_mal_nommes(saved, appareil, connus)}
 
     @app.get("/api/kneeboard/{carnet_id}/{rang}")
-    def page_kneeboard(carnet_id: str, rang: int,
+    def page_kneeboard(carnet_id: str, rang: int, vignette: int = 0,
                        choix: Optional[str] = Cookie(None, alias=CHOIX),
                        langue: str = Depends(langue_de)) -> Response:
-        carnet = trouver(lister_carnets(cfg.saved_games, actif(choix)[1], dcs()), carnet_id)
-        if carnet is None or not 0 <= rang < len(carnet.pages):
-            raise refus(404, Texte("page introuvable"), langue)
+        """La page ; `vignette=1` : réduite pour le sommaire (JPEG), gardée
+        en mémoire tant que son fichier ne change pas."""
+        carnet, _ = page_de(carnet_id, rang, choix, langue)
+        page = carnet.pages[rang]
         try:
-            contenu, media = lire_page(carnet.pages[rang])
+            if vignette:
+                return Response(vignette_de(page), media_type="image/jpeg",
+                                headers={"Cache-Control": "no-cache"})
+            contenu, media = lire_page(page)
         except OSError:
             raise refus(404, Texte("page disparue"), langue)
         return Response(contenu, media_type=media, headers=_SANS_CACHE)
+
+    vignettes: Dict[str, bytes] = {}
+
+    def vignette_de(page) -> bytes:
+        cle = papiers.cle(page)
+        if cle not in vignettes:
+            try:
+                vignettes[cle] = annotations.vignette(lire_page(page)[0])
+            except (ValueError, Image.DecompressionBombError) as e:
+                raise OSError(str(e)) from e
+            while len(vignettes) > 400:
+                vignettes.pop(next(iter(vignettes)))
+        return vignettes[cle]
+
+    @app.get("/api/kneeboard/{carnet_id}/{rang}/annotations")
+    def lire_annotations(carnet_id: str, rang: int,
+                         choix: Optional[str] = Cookie(None, alias=CHOIX),
+                         langue: str = Depends(langue_de)) -> Dict:
+        carnet, _ = page_de(carnet_id, rang, choix, langue)
+        try:
+            return papiers.lire(carnet.pages[rang])
+        except OSError:
+            raise refus(404, Texte("page disparue"), langue)
+
+    @app.put("/api/kneeboard/{carnet_id}/{rang}/annotations")
+    def ecrire_annotations(carnet_id: str, rang: int, corps: Dict = Body(...),
+                           choix: Optional[str] = Cookie(None, alias=CHOIX),
+                           langue: str = Depends(langue_de)) -> Dict:
+        """Les traits de la page, en entier : chaque tablette renvoie tout ce
+        qu'elle voit, la dernière a raison."""
+        carnet, _ = page_de(carnet_id, rang, choix, langue)
+        try:
+            propre = papiers.ecrire(carnet.pages[rang], corps)
+        except annotations.AnnotationInvalide as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        except OSError:
+            raise refus(404, Texte("page disparue"), langue)
+        return {"enregistre": True, "traits": len(propre["traits"])}
+
+    @app.post("/api/kneeboard/{carnet_id}/{rang}/dcs")
+    def envoyer_dans_dcs(carnet_id: str, rang: int, corps: Dict = Body(...),
+                         choix: Optional[str] = Cookie(None, alias=CHOIX),
+                         langue: str = Depends(langue_de)) -> Dict:
+        """La page et ses traits, assemblés en une image, déposés dans le
+        kneeboard de DCS de l'appareil : DCS la montre au prochain
+        chargement du cockpit. Le corps JSON (vide) est exigé comme pour le
+        diagnostic : un formulaire d'une autre page ne peut pas l'envoyer."""
+        carnet, appareil = page_de(carnet_id, rang, choix, langue)
+        if carnet.id == ENVOYEES:
+            raise refus(409, Texte("page déjà dans DCS"), langue)
+        page = carnet.pages[rang]
+        try:
+            image = annotations.rendre(lire_page(page)[0], papiers.lire(page))
+            fichier = annotations.envoyer(cfg.saved_games, appareil, titre_pour(carnet, rang),
+                                          image)
+        except annotations.AnnotationInvalide as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        except (OSError, ValueError) as e:
+            raise refus(500, Texte("envoi impossible : {raison}", raison=str(e)), langue)
+        journal.info("%s", Texte("Kneeboard : {page} envoyée dans DCS ({appareil})",
+                                 page=fichier.name, appareil=appareil))
+        return {"envoye": True, "fichier": fichier.name}
+
+    @app.delete("/api/kneeboard/envoyees/{rang}")
+    def retirer_de_dcs(rang: int, choix: Optional[str] = Cookie(None, alias=CHOIX),
+                       langue: str = Depends(langue_de)) -> Dict:
+        """Retire une page que la tablette avait déposée dans DCS ; les
+        autres pages du dossier ne sont jamais touchées."""
+        pages = pages_envoyees(cfg.saved_games, actif(choix)[1])
+        if not 0 <= rang < len(pages):
+            raise refus(404, Texte("page introuvable"), langue)
+        pages[rang].unlink(missing_ok=True)
+        journal.info("%s", Texte("Kneeboard : {page} retirée de DCS", page=pages[rang].name))
+        return {"retire": True}
+
+    @app.post("/api/bloc-notes")
+    def ajouter_au_bloc(corps: Dict = Body(...),
+                        langue: str = Depends(langue_de)) -> Dict:
+        """Une page de plus dans le bloc-notes : blanche, quadrillée, lignée,
+        ou l'instantané du kneeboard de DCS tel qu'il est affiché."""
+        fond = corps.get("fond")
+        try:
+            if fond == "instantane":
+                try:
+                    image = video.kneeboard()
+                except PasDImage as e:
+                    raise HTTPException(status_code=409, detail=raison(e, langue))
+                rang = papiers.ajouter_image(image)
+            else:
+                rang = papiers.ajouter_fond(fond)
+        except annotations.AnnotationInvalide as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        return {"rang": rang}
+
+    @app.delete("/api/bloc-notes/{rang}")
+    def retirer_du_bloc(rang: int, langue: str = Depends(langue_de)) -> Dict:
+        if not papiers.retirer(rang):
+            raise refus(404, Texte("page introuvable"), langue)
+        return {"retire": True}
 
     @app.get("/")
     def index():

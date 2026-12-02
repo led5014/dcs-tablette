@@ -1574,7 +1574,9 @@ class TestApiTablette(unittest.TestCase):
         self.lua = FauxLua()
         self.pont = PontDCS(port_ordres=self.lua.port, port_etat=0)
         self.pont.demarrer()
-        cfg = Config(saved_games=self.saved)
+        # Annotations et bloc-notes : dans le dossier du test, jamais dans le
+        # vrai %LOCALAPPDATA%.
+        cfg = Config(saved_games=self.saved, donnees=self.saved / "DCS-Tablette")
         self.dossier_dcs = None             # le DCS du poste n'entre pas dans les tests
         self.client = TestClient(create_app(cfg, self.pont,
                                             dossier_dcs=lambda: self.dossier_dcs))
@@ -1651,7 +1653,7 @@ class TestApiTablette(unittest.TestCase):
         (self.saved / "Kneeboard" / "Su-27").mkdir(parents=True)
         (self.saved / "Kneeboard" / "Su-27" / "carte.png").write_bytes(PNG)
         carnets = self.client.get("/api/kneeboard").json()
-        self.assertEqual([(c["id"], c["pages"]) for c in carnets], [("avion", 1)])
+        self.assertEqual([(c["id"], c["pages"]) for c in carnets], [("avion", 1), ("bloc", 1)])
         # Un ancien choix (« fc3 », avant les variantes) : le premier, comme avant.
         self.client.cookies.set("tablette_appareil", "fc3")
         self.assertEqual(self.client.get("/api/etat").json()["appareil"], "Su-25T")
@@ -1799,9 +1801,11 @@ class TestApiTablette(unittest.TestCase):
             z.writestr("mission", "x")
 
         carnets = self.client.get("/api/kneeboard").json()
+        # Le bloc-notes de la tablette suit le kneeboard de l'avion, avec sa
+        # première page lignée.
         self.assertEqual([(c["id"], c["pages"]) for c in carnets],
-                         [("avion", 2), ("miz:Vol test.miz", 1)])
-        for c in carnets:
+                         [("avion", 2), ("bloc", 1), ("miz:Vol test.miz", 1)])
+        for c in (c for c in carnets if c["id"] != "bloc"):
             r = self.client.get(c["url"] + "/0")
             self.assertEqual(r.status_code, 200)
             self.assertEqual(r.headers["content-type"], "image/png")
@@ -1890,7 +1894,7 @@ class TestApiTablette(unittest.TestCase):
         self.assertEqual((r.status_code, r.headers["content-type"]), (200, "image/png"))
         self.assertEqual(Image.open(io.BytesIO(r.content)).size, (4, 6))
         self.dossier_dcs = None             # DCS fermé : le dernier dossier connu sert
-        self.assertEqual(self.client.get("/api/kneeboard").json()[1]["id"], "carte:Caucasus")
+        self.assertEqual(self.client.get("/api/kneeboard").json()[2]["id"], "carte:Caucasus")
 
     def test_le_dossier_de_dcs_retenu_quand_dcs_est_ferme(self):
         """Sans lui, cartes et pages des modules n'apparaissaient qu'une fois
@@ -1985,6 +1989,304 @@ class TestApiTablette(unittest.TestCase):
         r = self.client.get("/")
         self.assertEqual(r.status_code, 200)
         self.assertIn("DCS Tablette", r.text)
+
+
+class TestKneeboardAnnote(unittest.TestCase):
+    """Les planches selon l'appareil, annotées, le bloc-notes, et les pages
+    renvoyées dans DCS (retour d'un pilote, 10/11/2026 : « des planchettes
+    éditables depuis l'application tout en étant en jeu »)."""
+
+    def setUp(self):
+        from fastapi.testclient import TestClient
+
+        from tablette.app import create_app
+        from tablette.config import Config
+        from tablette.video import PasDImage
+
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.saved = Path(self.tmp.name) / "DCS"
+        self.saved.mkdir()
+        self.donnees = Path(self.tmp.name) / "DCS-Tablette"
+        self.dossier_dcs = None
+        self.instantane = None              # l'image du kneeboard de DCS, ou rien
+        essai = self
+
+        class FausseVideo:
+            def kneeboard(self):
+                if essai.instantane is None:
+                    raise PasDImage("Kneeboard fermé dans DCS")
+                return essai.instantane
+
+            def kneeboard_ouvert(self):
+                return essai.instantane is not None
+
+        cfg = Config(saved_games=self.saved, donnees=self.donnees)
+        self.client = TestClient(create_app(cfg, FauxPont(), FausseVideo(),
+                                            dossier_dcs=lambda: self.dossier_dcs))
+        self.client.cookies.set("tablette_appareil", "fa18c")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    @staticmethod
+    def image(largeur=40, hauteur=60, couleur="white", format_="PNG") -> bytes:
+        from PIL import Image
+        tampon = io.BytesIO()
+        Image.new("RGB", (largeur, hauteur), couleur).save(tampon, format_)
+        return tampon.getvalue()
+
+    def page_perso(self, nom="carte.png", appareil="FA-18C_hornet", contenu=None) -> Path:
+        dossier = self.saved / "Kneeboard" / appareil
+        dossier.mkdir(parents=True, exist_ok=True)
+        (dossier / nom).write_bytes(contenu or self.image())
+        return dossier / nom
+
+    def carnets(self):
+        return {c["id"]: c for c in self.client.get("/api/kneeboard").json()}
+
+    TRAIT = {"outil": "stylo", "couleur": "#D62828", "epaisseur": 0.01,
+             "points": [[0.1, 0.5], [0.9, 0.512345]]}
+
+    # ------------------------------------------------------------ bonnes pages
+
+    def test_appareil_lu_dans_entry_lua_meme_par_une_variable(self):
+        """L'Apache et le MiG-29 nomment l'appareil par une variable : leurs
+        pages de module manquaient."""
+        from tablette.kneeboard import cockpits
+        self.assertEqual(cockpits(
+            'local flyable_ID = "AH-64D_BLK_II"\n'
+            "make_flyable(flyable_ID, current_mod_path..'/Cockpit/Scripts/', {nil, old = 6})"),
+            [("AH-64D_BLK_II", "Cockpit/Scripts")])
+        self.assertEqual(cockpits(
+            "-- make_flyable('Faux', current_mod_path..'/x/', nil)\n"
+            "--[[ make_flyable('Bloc', current_mod_path..'/y/', nil) ]]\n"
+            'make_flyable("MiG-29 Fulcrum", current_mod_path .. "/Cockpit/MiG29/", nil)\n'
+            "make_flyable('Su-27', chemin_du_cockpit, nil)\n"
+            "make_flyable(inconnue, current_mod_path..'/z/', nil)"),
+            [("MiG-29 Fulcrum", "Cockpit/MiG29"), ("Su-27", None)])
+
+    def test_titres_des_pages(self):
+        from tablette.kneeboard import titre_de_page
+        cas = {Path("01_VAD_UG5X_Kobuleti.png"): "VAD UG5X Kobuleti",
+               Path("DCS-Tablette - Batumi.png"): "Batumi",
+               Path("12.png"): "12",
+               Path("03 - 2 - Freq.jpg"): "Freq",
+               (Path("m.miz"), "KNEEBOARD/IMAGES/02_ILS_Batumi.png"): "ILS Batumi"}
+        for page, titre in cas.items():
+            self.assertEqual(titre_de_page(page), titre, page)
+
+    def test_toutes_les_sources_de_l_appareil_dans_l_ordre_de_dcs(self):
+        """Module (nom par une variable), dossier commun CUSTOM de DCS, pages
+        à soi : comme init.lua du kneeboard de DCS, chacune nommée."""
+        dcs = Path(self.tmp.name) / "DCSWorld"
+        module = dcs / "Mods" / "aircraft" / "AH-64D"
+        (module / "Cockpit" / "Scripts" / "KNEEBOARD" / "pages").mkdir(parents=True)
+        (module / "entry.lua").write_text(
+            'local flyable_ID = "AH-64D_BLK_II"\n'
+            "make_flyable(flyable_ID, current_mod_path..'/Cockpit/Scripts/', nil)\n")
+        (module / "Cockpit" / "Scripts" / "KNEEBOARD" / "pages" / "1.png").write_bytes(PNG)
+        custom = dcs / "Scripts" / "Aircrafts" / "_Common" / "Cockpit" / "KNEEBOARD" / "indicator" / "CUSTOM"
+        (custom / "AH-64D_BLK_II").mkdir(parents=True)
+        (custom / "AH-64D_BLK_II" / "1.png").write_bytes(PNG)
+        (custom / "commun.png").write_bytes(PNG)
+        self.page_perso("02_Fréquences.png", appareil="AH-64D_BLK_II")
+        (self.saved / "Kneeboard" / "toutes.png").write_bytes(PNG)
+        self.dossier_dcs = dcs
+        self.client.cookies.set("tablette_appareil", "ah64d")
+
+        avion = self.carnets()["avion"]
+        self.assertEqual([(d["source"], d["titre"]) for d in avion["details"]], [
+            ("module", "1"), ("dcs-appareil", "1"), ("perso-appareil", "Fréquences"),
+            ("dcs", "commun"), ("perso", "toutes")])
+        # Deux « 1.png » : des noms distincts pour les favoris.
+        noms = [d["nom"] for d in avion["details"]]
+        self.assertEqual(len(set(noms)), 5)
+        self.assertEqual(noms[0], "module:1.png")
+
+    def test_dossier_mal_nomme_signale(self):
+        """DCS ne lit que Kneeboard/<nom DCS de l'appareil> : un dossier
+        « F-18 » ou « Hornet » y reste invisible."""
+        for nom in ("F-18", "FA-18C", "Hornet", "F-16C_50", "Divers"):
+            (self.saved / "Kneeboard" / nom).mkdir(parents=True)
+        r = self.client.get("/api/kneeboard/rangement").json()
+        self.assertEqual(r["appareil"], "FA-18C_hornet")
+        self.assertTrue(r["dossier"].endswith("DCS\\Kneeboard\\FA-18C_hornet"), r["dossier"])
+        self.assertEqual(r["mal_nommes"], ["F-18", "FA-18C", "Hornet"])
+        # Le bon dossier créé : plus rien à redire sur lui.
+        self.page_perso()
+        self.assertNotIn("FA-18C_hornet", self.client.get("/api/kneeboard/rangement")
+                         .json()["mal_nommes"])
+
+    # ------------------------------------------------------------ annotations
+
+    def test_annotations_enregistrees_relues_et_verifiees(self):
+        self.page_perso()
+        adresse = "/api/kneeboard/avion/0/annotations"
+        self.assertEqual(self.client.get(adresse).json(), {"traits": []})
+        r = self.client.put(adresse, json={"traits": [self.TRAIT]})
+        self.assertEqual(r.json(), {"enregistre": True, "traits": 1})
+        trait = self.client.get(adresse).json()["traits"][0]
+        self.assertEqual((trait["couleur"], trait["points"][1]), ("#d62828", [0.9, 0.5123]))
+        self.assertEqual(len(list((self.donnees / "annotations").glob("*.json"))), 1)
+
+        mauvais = [{"traits": "x"}, [self.TRAIT],
+                   {"traits": [dict(self.TRAIT, outil="pinceau")]},
+                   {"traits": [dict(self.TRAIT, couleur="red")]},
+                   {"traits": [dict(self.TRAIT, epaisseur=1)]},
+                   {"traits": [dict(self.TRAIT, epaisseur=True)]},
+                   {"traits": [dict(self.TRAIT, points=[])]},
+                   {"traits": [dict(self.TRAIT, points=[[3, 3]])]},
+                   {"traits": [dict(self.TRAIT, points=[[0.1, "0.2"]])]}]
+        for document in mauvais:
+            self.assertEqual(self.client.put(adresse, json=document).status_code, 422, document)
+        self.assertEqual(len(self.client.get(adresse).json()["traits"]), 1)     # intactes
+        self.assertEqual(self.client.put("/api/kneeboard/avion/5/annotations",
+                                         json={"traits": []}).status_code, 404)
+        # Tout effacé : plus de fichier.
+        self.client.put(adresse, json={"traits": []})
+        self.assertEqual(list((self.donnees / "annotations").glob("*.json")), [])
+
+    def test_annotations_suivent_la_planche_d_une_copie_de_mission_a_l_autre(self):
+        """DCS joue la mission depuis tempMission.miz, ou un .trk en ligne :
+        un autre chemin à chaque vol, la même planche."""
+        def voler(dossier):
+            miz = self.saved / dossier / "tempMission.miz"
+            miz.parent.mkdir(parents=True)
+            with zipfile.ZipFile(miz, "w") as z:
+                z.writestr("mission", "x")
+                z.writestr("KNEEBOARD/IMAGES/briefing.png", self.image(couleur="gray"))
+            (self.saved / "Logs").mkdir(exist_ok=True)
+            (self.saved / "Logs" / "dcs.log").write_text(
+                f"2026-12-02 20:00:00.000 INFO    Dispatcher (Main): loadMission {miz}\r\n",
+                encoding="utf-8")
+
+        voler("Temp1")
+        self.page_perso()
+        self.client.put("/api/kneeboard/avion/0/annotations", json={"traits": [self.TRAIT]})
+        voler("Temp2")
+        self.assertEqual(self.carnets()["avion"]["details"][0]["source"], "mission")
+        self.assertEqual(len(self.client.get("/api/kneeboard/avion/0/annotations")
+                             .json()["traits"]), 1)
+        # L'autre page du carnet (carte.png) a ses propres notes : aucune.
+        self.assertEqual(self.client.get("/api/kneeboard/avion/1/annotations").json(),
+                         {"traits": []})
+
+    def test_vignette_pour_le_sommaire(self):
+        from PIL import Image
+        self.page_perso(contenu=self.image(800, 1200))
+        r = self.client.get("/api/kneeboard/avion/0?vignette=1")
+        self.assertEqual(r.headers["content-type"], "image/jpeg")
+        self.assertEqual(Image.open(io.BytesIO(r.content)).size, (200, 300))
+
+    # ------------------------------------------------------------ bloc-notes
+
+    def test_bloc_notes(self):
+        from PIL import Image
+        bloc = self.carnets()["bloc"]
+        self.assertEqual(bloc["pages"], 1)                   # une page lignée d'office
+        self.assertEqual(bloc["details"][0]["titre"], "Notes 1")
+        self.assertEqual(self.client.post("/api/bloc-notes", json={"fond": "quadrille"}).json(),
+                         {"rang": 1})
+        self.assertEqual(self.client.post("/api/bloc-notes", json={"fond": "blanc"}).json(),
+                         {"rang": 2})
+        for corps in ({"fond": "papier"}, {}):
+            self.assertEqual(self.client.post("/api/bloc-notes", json=corps).status_code, 422)
+        # Sans corps JSON (un formulaire d'une autre page) : rien d'ajouté.
+        self.assertEqual(self.client.post("/api/bloc-notes").status_code, 422)
+        self.assertEqual(self.client.post("/api/bloc-notes", data={"fond": "blanc"}).status_code,
+                         422)
+        r = self.client.get("/api/kneeboard/bloc/1")
+        self.assertEqual(Image.open(io.BytesIO(r.content)).size, (1024, 1536))
+
+        # Les notes d'une page restent les siennes quand on retire celle d'avant.
+        self.client.put("/api/kneeboard/bloc/2/annotations", json={"traits": [self.TRAIT]})
+        self.client.put("/api/kneeboard/bloc/1/annotations", json={"traits": [self.TRAIT] * 2})
+        self.assertEqual(self.client.delete("/api/bloc-notes/1").json(), {"retire": True})
+        self.assertEqual(self.carnets()["bloc"]["pages"], 2)
+        self.assertEqual(len(self.client.get("/api/kneeboard/bloc/1/annotations")
+                             .json()["traits"]), 1)
+        self.assertEqual(len(list((self.donnees / "annotations").glob("*.json"))), 1)
+        self.assertEqual(self.client.delete("/api/bloc-notes/9").status_code, 404)
+
+    def test_instantane_du_kneeboard_de_dcs_dans_le_bloc_notes(self):
+        """La carte de la mission, les points : des pages que DCS dessine
+        lui-même et qui n'existent pas en fichier."""
+        from PIL import Image
+        r = self.client.post("/api/bloc-notes", json={"fond": "instantane"})
+        self.assertEqual((r.status_code, r.json()["detail"]), (409, "Kneeboard fermé dans DCS"))
+        self.instantane = Image.new("RGB", (30, 45), "red")
+        self.assertEqual(self.carnets()["bloc"]["pages"], 1)          # la page lignée
+        self.assertEqual(self.client.post("/api/bloc-notes", json={"fond": "instantane"}).json(),
+                         {"rang": 1})
+        r = self.client.get("/api/kneeboard/bloc/1")
+        self.assertEqual(r.headers["content-type"], "image/jpeg")
+        self.assertEqual(Image.open(io.BytesIO(r.content)).size, (30, 45))
+
+    # ------------------------------------------------------------ vers DCS
+
+    def test_page_annotee_envoyee_dans_dcs_puis_retiree(self):
+        from PIL import Image
+        originale = self.page_perso("01_Batumi.png", contenu=self.image(100, 150))
+        trait = dict(self.TRAIT, epaisseur=0.06, points=[[0.1, 0.5], [0.9, 0.5]])
+        self.client.put("/api/kneeboard/avion/0/annotations", json={"traits": [trait]})
+        adresse = "/api/kneeboard/avion/0/dcs"
+        # Sans corps JSON : refusé, rien d'écrit.
+        self.assertEqual(self.client.post(adresse).status_code, 422)
+        with self.assertLogs("tablette", level="INFO") as journal:
+            r = self.client.post(adresse, json={})
+        self.assertEqual(r.json(), {"envoye": True, "fichier": "DCS-Tablette - Batumi.png"})
+        self.assertIn("Kneeboard : DCS-Tablette - Batumi.png envoyée dans DCS (FA-18C_hornet)",
+                      journal.output[0])
+        envoyee = originale.parent / "DCS-Tablette - Batumi.png"
+        image = Image.open(envoyee).convert("RGB")
+        self.assertEqual(image.size, (100, 150))
+        self.assertEqual(image.getpixel((50, 75)), (214, 40, 40))        # le trait
+        self.assertEqual(image.getpixel((50, 20)), (255, 255, 255))      # la page
+
+        # Rangée à part, pas en double dans le kneeboard de l'avion ; renvoyée,
+        # elle remplace la précédente.
+        self.client.post(adresse, json={})
+        carnets = self.client.get("/api/kneeboard").json()
+        self.assertEqual([(c["id"], c["pages"]) for c in carnets],
+                         [("avion", 1), ("bloc", 1), ("envoyees", 1)])
+        self.assertEqual(carnets[2]["titre"], "Envoyées à DCS")
+        self.assertEqual(self.client.post("/api/kneeboard/envoyees/0/dcs", json={}).status_code,
+                         409)
+        # Une page du bloc-notes aussi.
+        self.assertEqual(self.client.post("/api/kneeboard/bloc/0/dcs", json={}).json()["fichier"],
+                         "DCS-Tablette - Notes 1.png")
+
+        self.assertEqual(self.client.delete("/api/kneeboard/envoyees/0").json(), {"retire": True})
+        self.assertEqual(self.client.delete("/api/kneeboard/envoyees/0").json(), {"retire": True})
+        self.assertEqual(self.client.delete("/api/kneeboard/envoyees/0").status_code, 404)
+        self.assertNotIn("envoyees", self.carnets())
+        self.assertTrue(originale.exists())                  # jamais les autres pages
+
+    def test_rendu_du_stylo_et_du_surligneur(self):
+        from PIL import Image
+
+        from tablette import annotations
+        document = {"traits": [
+            {"outil": "stylo", "couleur": "#111111", "epaisseur": 0.08, "points": [[0.25, 0.5]]},
+            {"outil": "surligneur", "couleur": "#f5c400", "epaisseur": 0.08,
+             "points": [[0.6, 0.2], [0.6, 0.8], [0.6, 0.2]]}]}
+        image = Image.open(io.BytesIO(annotations.rendre(self.image(100, 100), document)))
+        self.assertEqual(image.getpixel((25, 50)), (17, 17, 17))       # un point de stylo
+        r, v, b = image.getpixel((60, 50))
+        # Translucide (35 %), et pas plus foncé là où le trait repasse sur
+        # lui-même : (245, 196, 0) sur du blanc.
+        for mesure, attendu in zip((r, v, b), (251.5, 234.4, 165.8)):
+            self.assertAlmostEqual(mesure, attendu, delta=2)
+        self.assertEqual(image.getpixel((90, 50)), (255, 255, 255))
+
+    def test_nom_de_fichier_et_dossier_surs(self):
+        from tablette import annotations
+        self.assertEqual(annotations.nom_envoye('a/b:c*?"<>|'), "DCS-Tablette - abc.png")
+        self.assertEqual(annotations.nom_envoye("..."), "DCS-Tablette - Page.png")
+        for appareil in ("..", "../x", "a\\b", ""):
+            with self.assertRaises(annotations.AnnotationInvalide):
+                annotations.envoyer(self.saved, appareil, "t", PNG)
+        self.assertFalse((self.saved / "Kneeboard").exists())
 
 
 class TestMiseAJour(unittest.TestCase):

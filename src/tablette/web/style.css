@@ -895,51 +895,278 @@ body.en-kneeboard #modes { opacity: .45; }
 }
 .kb-barre > button:disabled { opacity: .3; }
 .kb-barre > button.kb-favori.actif { color: var(--ambre); }
-#kb-num {
-  flex: none;
-  min-width: 64px;
+.kb-barre > button.kb-outil { font-size: 20px; }
+.kb-barre > button.actif { background: #24433a; border-color: #2f6b55; color: #dff5ea; }
+/* Le numéro de page : un bouton qui ouvre le sommaire. */
+.kb-barre > #kb-num {
+  width: auto;
+  min-width: 72px;
+  padding: 0 8px;
+  font-size: 15px;
   text-align: center;
   font-variant-numeric: tabular-nums;
-  color: var(--discret);
+  color: var(--texte);
 }
+.kb-barre > #kb-num:disabled { opacity: 1; color: var(--discret); }
 @media (max-width: 420px) {
   .kb-barre { gap: 6px; }
   .kb-barre > button { width: 44px; }
-  #kb-num { min-width: 48px; font-size: 13px; }
+  .kb-barre > #kb-num { min-width: 56px; font-size: 13px; }
 }
+
+/* Les outils d'annotation, sous la barre, le temps de l'annotation. */
+.kb-encre {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 0 var(--marge) 8px;
+}
+.kb-encre[hidden] { display: none; }
+.kb-encre nav {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  background: #0f1213;
+  border: 1px solid #2a2f31;
+  border-radius: 9px;
+}
+.kb-encre button {
+  min-width: 40px;
+  min-height: 40px;
+  border: 1px solid #2a2f31;
+  border-radius: 8px;
+  background: #1d2123;
+  font-size: 20px;
+  line-height: 1;
+}
+.kb-encre nav button { border: 0; background: transparent; }
+.kb-encre nav button.actif { background: #24433a; color: #dff5ea; }
+.kb-encre button:disabled { opacity: .3; }
+.kb-encre button.kb-texte { padding: 0 12px; font-size: 14px; }
+#kb-fini { background: #24433a; border-color: #2f6b55; color: #dff5ea; }
+#kb-couleurs button::before {
+  content: "";
+  display: block;
+  width: 22px;
+  height: 22px;
+  margin: auto;
+  border-radius: 50%;
+  background: var(--teinte);
+  border: 2px solid rgba(255, 255, 255, .25);
+}
+#kb-couleurs button.actif { background: #2a3033; }
+#kb-couleurs button.actif::before { border-color: #fff; }
+#kb-epaisseurs i {
+  display: block;
+  margin: auto;
+  border-radius: 50%;
+  background: var(--texte);
+}
+#kb-epaisseurs [data-epaisseur="fin"] i { width: 4px; height: 4px; }
+#kb-epaisseurs [data-epaisseur="moyen"] i { width: 8px; height: 8px; }
+#kb-epaisseurs [data-epaisseur="epais"] i { width: 14px; height: 14px; }
+/* Deux appuis pour effacer : le premier arme le bouton. */
+button.a-confirmer { background: #5a1f1b !important; border-color: var(--rouge) !important;
+  color: #ffd9d5 !important; font-size: 14px !important; }
 /* Étroit : le choix PC / tablette passe sur sa propre ligne, en entier. */
 @media (max-width: 640px) {
   #kb-sur { flex-basis: 100%; }
   #kb-sur button { flex: 1; }
 }
 
+/* La vue garde les gestes pour elle : pincer, glisser, écrire (app.js). */
 #kb-vue {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 0 var(--marge) var(--marge);
-  touch-action: pan-y;
+  overflow: hidden;
+  touch-action: none;
 }
-#kb-image {
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
+#kb-vue.direct { padding: var(--marge); }
+/* La page et ses traits, placés et zoomés d'un bloc par app.js (transform). */
+#kb-feuille {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
   border-radius: 4px;
+  overflow: hidden;
   background: #fff;
   box-shadow: 0 4px 18px rgba(0, 0, 0, .5);
 }
+#kb-feuille[hidden] { display: none; }
+#kb-feuille.anime, #kb-direct.anime { transition: transform .2s ease-out; }
+#kb-image, #kb-traits, #kb-cours {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+#kb-image { display: block; }
+#kb-vue.encre #kb-feuille { cursor: crosshair; }
+/* Mode nuit : la page assombrie, couleurs inversées, teintes gardées. */
+#kb-vue.nuit #kb-feuille, #kb-vue.nuit #kb-direct {
+  filter: invert(1) hue-rotate(180deg) brightness(.82);
+}
+#kb-vue.nuit #kb-feuille { background: #000; }
 /* Kneeboard de DCS en direct : la toile prend toute la place et garde les
    proportions de la page (2:3), qu'on la tienne en largeur ou en hauteur.
-   Hors du mode direct, elle s'efface. */
+   Hors du mode direct, elle s'efface. Zoomée par app.js autour de son
+   centre. */
 #kb-direct, #kb-msg { display: none; }
 #kb-vue.direct.avec-image #kb-direct {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: contain;
+  transform-origin: 50% 50%;
 }
+/* Zoomé : le taux, un appui ramène la page entière. */
+.kb-ajuster {
+  position: absolute;
+  right: calc(var(--marge) + 8px);
+  bottom: calc(var(--marge) + 8px);
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid #2f6b55;
+  border-radius: 18px;
+  background: rgba(20, 40, 33, .92);
+  color: #dff5ea;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.kb-ajuster[hidden] { display: none; }
+.kb-avis {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--marge) + 8px);
+  transform: translateX(-50%);
+  max-width: min(36em, calc(100% - 140px));
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(15, 18, 19, .94);
+  border: 1px solid #2a2f31;
+  color: var(--texte);
+  font-size: 14px;
+  line-height: 1.4;
+  text-align: center;
+  pointer-events: none;
+}
+.kb-avis[hidden] { display: none; }
+
+/* Le sommaire : par-dessus la vue, sous la barre. */
+#kneeboard { position: relative; }
+#kb-sommaire {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  background: rgba(11, 13, 14, .97);
+  padding: 8px var(--marge) env(safe-area-inset-bottom, 0px);
+}
+#kb-sommaire[hidden] { display: none; }
+.kb-som-barre { display: flex; gap: 8px; flex: none; }
+#kb-chercher {
+  flex: 1;
+  min-width: 0;
+  min-height: 42px;
+  padding: 0 12px;
+  border: 1px solid #2a2f31;
+  border-radius: 8px;
+  background: #15181a;
+  color: var(--texte);
+  font: inherit;
+  -webkit-user-select: text;
+  user-select: text;
+}
+#kb-som-fermer, .kb-som-bloc button {
+  min-height: 42px;
+  padding: 0 14px;
+  border: 1px solid #2a2f31;
+  border-radius: 8px;
+  background: #1d2123;
+}
+.kb-som-bloc { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 8px; flex: none; }
+.kb-som-bloc[hidden] { display: none; }
+#kb-som-liste {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0 0 8px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  grid-auto-rows: max-content;
+  gap: 10px;
+}
+.kb-som-groupe {
+  grid-column: 1 / -1;
+  padding: 8px 2px 0;
+  color: var(--ambre);
+  font-size: 14px;
+}
+.kb-som-rien { grid-column: 1 / -1; color: var(--discret); padding: 20px 4px; }
+.kb-som-page { position: relative; }
+.kb-som-aller {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 6px;
+  border: 1px solid #2a2f31;
+  border-radius: 8px;
+  background: #15181a;
+  text-align: left;
+}
+.kb-som-page.actuelle .kb-som-aller { border-color: var(--ambre); }
+.kb-som-aller img {
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  object-fit: contain;
+  background: #fff;
+  border-radius: 4px;
+}
+.kb-som-titre {
+  font-size: 13px;
+  line-height: 1.25;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
+}
+.kb-som-source { font-size: 11px; color: var(--discret); }
+.kb-som-retirer {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 36px;
+  min-height: 36px;
+  border: 1px solid #2a2f31;
+  border-radius: 18px;
+  background: rgba(29, 33, 35, .95);
+  font-size: 15px;
+}
+.kb-som-info {
+  flex: none;
+  margin: 0;
+  padding: 6px 2px 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--discret);
+}
+.kb-som-info code { color: var(--texte); word-break: break-all; }
+.kb-som-alerte { color: var(--ambre); }
 #kb-vue.direct:not(.avec-image) #kb-msg {
   display: block;
   max-width: 30em;

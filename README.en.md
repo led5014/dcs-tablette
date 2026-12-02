@@ -44,6 +44,8 @@ showing it: iPad, Android tablet, phone, browser on another PC.
   Your choice: the DCS kneeboard key shows it on the PC as usual, or on the
   tablet, which then switches to it by itself — and in that mode, opening it
   on the tablet opens it in DCS, no keyboard needed.
+  Pages zoom, rotate, take notes by finger or stylus, and go back into the
+  DCS kneeboard with your notes on them; plus a notepad.
 - **Every screen size**: the page only offers layouts that stay comfortable
   to touch on the screen in use — one or two displays on a phone, three on a
   tablet in landscape, the whole panel on a large screen — and rearranges
@@ -280,6 +282,24 @@ In the **Kneeboard** tab: the aircraft's pages, the charts of the mission's
 map then of every installed map (airfields), the other missions. ☆ puts a
 page in the **★ Favorites** notebook, right after the DCS kneeboard
 (remembered on each tablet).
+
+- **Zoom, move**: pinch with two fingers, double-tap, or the mouse wheel; the
+  zoom level shown at the bottom brings back the whole page. ↻ rotates the
+  page a quarter turn (remembered for that page), ◐ switches to night mode.
+- **Index**: the page number opens the notebook's thumbnails, and a search
+  across every notebook ("Batumi", "ILS").
+- **Annotate**: ✎ opens the tools — pen, highlighter, eraser, colours,
+  thicknesses, undo. One finger writes, two zoom; with a stylus, fingers only
+  move the page. Notes are kept on the PC, for every tablet, and a mission
+  chart finds its notes again on the next flight.
+- **Notepad**: lined, squared or blank pages (＋). On the live DCS kneeboard,
+  📷 puts the page on screen (mission map, waypoints) into it, to annotate.
+- **Send to DCS**: the page and its notes join the aircraft's kneeboard in
+  DCS (`Saved Games\DCS\Kneeboard\<aircraft>`), visible the next time the
+  mission loads. The "Sent to DCS" notebook lets you remove them.
+- Your own pages go in `Saved Games\DCS\Kneeboard\<aircraft>`, under the
+  exact DCS name (`FA-18C_hornet`, not `F-18`): the index reminds you, and
+  flags a misnamed folder.
 
 ## Diagnostics
 

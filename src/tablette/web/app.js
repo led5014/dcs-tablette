@@ -1414,6 +1414,13 @@ async function rafraichirEtat() {
       return;
     }
     suivreKneeboardDcs(e.kneeboard);
+    // DCS change d'appareil (Su-27 → Su-33 : même profil, autre kneeboard) :
+    // les carnets ouverts suivent.
+    if (e.appareil !== appareilEtat) {
+      const avant = appareilEtat;
+      appareilEtat = e.appareil;
+      if (avant !== null && enKneeboard) chargerCarnets({ garder: true });
+    }
     majBadgeDiagnostic(e.problemes || 0);
     const d = e.dcs;
     ailleurs = e.ailleurs;
@@ -1534,21 +1541,60 @@ $('#appareil').addEventListener('change', (e) => {
 // DCS fabrique (carte, points, fréquences) n'existent nulle part en fichier.
 // Ses flèches tournent les pages DANS DCS, comme les touches [ et ].
 // Puis les fichiers, lus tels quels, nets à toute taille : « Kneeboard de
-// l'avion » (mission, module, pages perso), les cartes, les autres missions.
+// l'avion » (mission, module, pages perso), le bloc-notes de la tablette,
+// les pages renvoyées dans DCS, les cartes, les autres missions.
 const KNEEBOARD_DCS = { id: 'dcs', titre: tr('Kneeboard DCS (en direct)'), direct: true };
+
+// D'où vient une page (kneeboard.py), dit sous sa vignette.
+const PROVENANCES = {
+  mission: tr('Mission'), module: tr('Module'), 'dcs-appareil': tr('DCS'), dcs: tr('DCS'),
+  'perso-appareil': tr('Tes pages'), perso: tr('Tes pages'), carte: tr('Carte'),
+  bloc: tr('Bloc-notes'), envoyees: tr('Envoyée à DCS'),
+};
+const PERIODE_CARNETS_MS = 15000;   // nouvelle mission, page déposée : relu à ce rythme
 
 let carnets = [];
 let carnet = null;
 let page = 0;
+let appareilEtat = null;            // l'appareil que l'état annonce (/api/etat)
+let signatureCarnets = '';
+let rangement = null;               // où mettre ses pages (/api/kneeboard/rangement)
+let malNommesSignales = '';
 
 // `impose` : carnet choisi par la page elle-même (bascule à l'ouverture dans
-// DCS), qui ne remplace pas celui que l'on a choisi à la main.
-async function chargerCarnets(impose = null) {
+// DCS, page ajoutée au bloc-notes), qui ne remplace pas forcément celui que
+// l'on a choisi à la main ; `rang` : la page à y ouvrir. `garder` : relecture
+// de fond, la page affichée reste si elle existe toujours.
+async function chargerCarnets({ impose = null, rang = 0, memoriser = false, garder = false } = {}) {
   let fichiers = [];
   try {
     fichiers = await (await fetch('/api/kneeboard', { cache: 'no-store' })).json();
   } catch { fichiers = []; }
-  const favoris = carnetFavoris();
+  appliquerCarnets(fichiers, { impose, rang, memoriser, garder });
+  chargerRangement();
+}
+
+function signature(fichiers) {
+  return JSON.stringify(fichiers.map((c) => [c.id, c.pages, (c.details || []).map((d) => d.nom)]));
+}
+
+function nomDePage(c, rang) {
+  if (!c || !c.details || !c.details[rang]) return '';
+  return c.details[rang].nom;
+}
+
+function rangParNom(c, nom, rang) {
+  if (nom && c.details) {
+    const i = c.details.findIndex((d) => d.nom === nom);
+    if (i >= 0) return i;
+  }
+  return Math.max(0, Math.min(rang, c.pages - 1));
+}
+
+function appliquerCarnets(fichiers, { impose, rang, memoriser, garder }) {
+  const avant = garder && carnet ? { id: carnet.id, nom: nomDePage(carnet, page), page } : null;
+  signatureCarnets = signature(fichiers);
+  const favoris = carnetFavoris(fichiers);
   carnets = [KNEEBOARD_DCS, ...(favoris ? [favoris] : []), ...fichiers];
   const select = $('#kb-carnet');
   select.textContent = '';
@@ -1557,12 +1603,59 @@ async function chargerCarnets(impose = null) {
     opt.value = c.id;
     select.append(opt);
   }
+  if (avant) {
+    const meme = carnets.find((c) => c.id === avant.id);
+    carnet = meme || carnets.find((c) => c.id === 'avion') || carnets[0];
+    const nouveau = meme ? rangParNom(carnet, avant.nom, avant.page) : 0;
+    select.value = carnet.id;
+    // Même page, même fichier : rien ne bouge sous le doigt (zoom, traits).
+    if (meme && nouveau === avant.page && nomDePage(carnet, nouveau) === avant.nom) {
+      majNumero();
+      return;
+    }
+    page = nouveau;
+    afficherPage(false);
+    return;
+  }
   const voulu = impose || lire('carnet', '');
-  carnet = carnets.find((c) => c.id === voulu)
-    || carnets.find((c) => c.id === 'avion') || carnets[0];
-  page = !impose && carnet.id === voulu ? Number(lire('page', '0')) || 0 : 0;
+  carnet = carnets.find((c) => c.id === voulu) || carnets.find((c) => c.id === 'avion') || carnets[0];
+  if (impose && carnet.id === impose) page = rang;
+  else if (carnet.id === voulu) page = rangParNom(carnet, lire('page.nom', ''), Number(lire('page', '0')) || 0);
+  else page = 0;
   select.value = carnet.id;
-  afficherPage(!impose);
+  afficherPage(memoriser || !impose);
+}
+
+async function chargerRangement() {
+  try {
+    rangement = await (await fetch('/api/kneeboard/rangement', { cache: 'no-store' })).json();
+  } catch { rangement = null; }
+  if (!rangement) return;
+  $('#kb-vide-dossier').textContent = rangement.dossier;
+  // Un dossier qui ressemble à l'appareil sans porter son nom : dit une fois
+  // par appareil et par visite, DCS ne le lit pas.
+  const cle = `${rangement.appareil}|${rangement.mal_nommes.join('|')}`;
+  if (rangement.mal_nommes.length && cle !== malNommesSignales && enKneeboard) {
+    malNommesSignales = cle;
+    avis(texteMalNommes());
+  }
+}
+
+function texteMalNommes() {
+  return tr('DCS ne lit pas Kneeboard\\{dossiers} pour {appareil} : renomme-le {nom}.', {
+    dossiers: rangement.mal_nommes.join(', Kneeboard\\'), appareil: rangement.appareil,
+    nom: rangement.appareil });
+}
+
+// Nouvelle mission chargée, page déposée dans le dossier, envoyée dans DCS :
+// relu en fond, la page affichée reste.
+async function rafraichirCarnets() {
+  if (!enKneeboard || document.hidden || !$('#kb-sommaire').hidden || geste) return;
+  let fichiers;
+  try {
+    fichiers = await (await fetch('/api/kneeboard', { cache: 'no-store' })).json();
+  } catch { return; }
+  if (signature(fichiers) !== signatureCarnets) appliquerCarnets(fichiers, { garder: true });
 }
 
 function choisirCarnet(id, memoriser) {
@@ -1572,72 +1665,133 @@ function choisirCarnet(id, memoriser) {
   afficherPage(memoriser);
 }
 
-function afficherPage(memoriser = true) {
-  const vue = $('#kb-vue');
-  const img = $('#kb-image');
-  vue.classList.toggle('direct', carnet.direct === true);
-  accorderKneeboardDcs();
-  if (memoriser) retenir('carnet', carnet.id);
+function majNumero() {
+  const num = $('#kb-num');
   if (carnet.direct) {
-    img.hidden = true;
-    $('#kb-vide').hidden = true;
-    $('#kb-favori').hidden = true;
-    $('#kb-num').textContent = 'DCS';
-    const tournable = !profil || profil.kneeboard;
-    $('#kb-prec').disabled = $('#kb-suiv').disabled = !tournable;
+    num.textContent = 'DCS';
+    num.disabled = true;
     return;
   }
-  const vide = carnet.pages === 0;
-  img.hidden = vide;
+  num.disabled = carnet.pages === 0;
+  num.textContent = carnet.pages ? `${page + 1} / ${carnet.pages}` : '';
+  const d = carnet.details && carnet.details[page];
+  num.title = d ? d.titre : '';
+}
+
+function afficherPage(memoriser = true) {
+  const vueEl = $('#kb-vue');
+  const direct = carnet.direct === true;
+  vueEl.classList.toggle('direct', direct);
+  accorderKneeboardDcs();
+  if (memoriser) retenir('carnet', carnet.id);
+  enregistrerTraits();               // celles de la page qu'on quitte
+  remettreVue(false);
+  const vide = !direct && carnet.pages === 0;
+  $('#kb-feuille').hidden = direct || vide;
   $('#kb-vide').hidden = !vide;
+  majNumero();
+  majBoutonsKb();
+  if (direct) {
+    const tournable = !profil || profil.kneeboard;
+    $('#kb-prec').disabled = $('#kb-suiv').disabled = !tournable;
+    chargerTraits(null);
+    return;
+  }
   if (vide) {
-    $('#kb-num').textContent = '';
     $('#kb-prec').disabled = $('#kb-suiv').disabled = true;
-    $('#kb-favori').hidden = true;
+    chargerTraits(null);
     return;
   }
   page = Math.max(0, Math.min(page, carnet.pages - 1));
-  img.src = adressePage(carnet, page);
-  $('#kb-num').textContent = `${page + 1} / ${carnet.pages}`;
+  chargerFeuille(adressePage(carnet, page), imagePage(carnet, page));
   $('#kb-prec').disabled = page === 0;
   $('#kb-suiv').disabled = page === carnet.pages - 1;
-  if (page + 1 < carnet.pages) new Image().src = adressePage(carnet, page + 1);
-  if (memoriser) retenir('page', page);
+  majNumero();
+  if (page + 1 < carnet.pages) new Image().src = imagePage(carnet, page + 1);
+  if (memoriser) {
+    retenir('page', page);
+    retenir('page.nom', nomDePage(carnet, page));
+  }
   majFavori();
+}
+
+// Ce que la barre propose selon le carnet : on n'annote ni ne tourne le
+// kneeboard en direct (son instantané, si), on ajoute des pages au seul
+// bloc-notes, et une page déjà renvoyée dans DCS ne s'y renvoie pas.
+function majBoutonsKb() {
+  const direct = carnet.direct === true;
+  const avecPage = !direct && carnet.pages > 0;
+  $('#kb-annoter').hidden = !avecPage || carnet.id === 'envoyees';
+  $('#kb-tourner').hidden = !avecPage;
+  $('#kb-instantane').hidden = !direct;
+  $('#kb-ajouter').hidden = carnet.id !== 'bloc';
+  if (!avecPage) $('#kb-favori').hidden = true;
+  if (encre.actif && $('#kb-annoter').hidden) quitterEncre();
 }
 
 // --------------------------------------------------------------- favoris
 // Une page marquée ★ se retrouve dans le carnet « Favoris », juste après le
 // kneeboard de DCS, d'où qu'elle vienne (avion, carte, mission). Demande d'un
 // pilote, 10/11/2026. Retenus sur chaque tablette (mémoire du navigateur) :
-// le carnet et le rang de la page, et son titre pour s'y retrouver.
+// le carnet et le NOM de la page (son rang décalait tous les favoris dès
+// qu'une page s'ajoutait au dossier), et son titre pour s'y retrouver. Les
+// favoris d'avant la 2.1, au rang, restent lus.
 
 function lireFavoris() {
   try {
     const liste = JSON.parse(lire('kneeboard.favoris', '[]'));
-    return Array.isArray(liste) ? liste.filter((f) => f && f.carnet && Number.isInteger(f.rang)) : [];
+    return Array.isArray(liste)
+      ? liste.filter((f) => f && f.carnet && (typeof f.nom === 'string' || Number.isInteger(f.rang)))
+      : [];
   } catch { return []; }
 }
 
-function carnetFavoris() {
-  const favoris = lireFavoris();
-  return favoris.length ? { id: 'favoris', titre: tr('★ Favoris'), pages: favoris.length, favoris }
-    : null;
+// Un favori retrouvé dans les carnets du moment ; absent (autre mission,
+// fichier retiré), il est gardé mais pas montré.
+function resoudreFavori(f, fichiers) {
+  const c = fichiers.find((x) => x.id === f.carnet);
+  if (!c) return null;
+  let rang = -1;
+  if (typeof f.nom === 'string' && c.details) rang = c.details.findIndex((d) => d.nom === f.nom);
+  else if (Number.isInteger(f.rang) && f.rang < c.pages) rang = f.rang;
+  if (rang < 0) return null;
+  const d = (c.details && c.details[rang]) || {};
+  return { carnet: c.id, url: c.url, rang, nom: d.nom || '', titre: d.titre || f.titre || '',
+    source: d.source || '', ancien: typeof f.nom !== 'string' };
+}
+
+function carnetFavoris(fichiers) {
+  const favoris = lireFavoris().map((f) => resoudreFavori(f, fichiers)).filter(Boolean);
+  if (!favoris.length) return null;
+  return { id: 'favoris', titre: tr('★ Favoris'), pages: favoris.length, favoris,
+    details: favoris.map((f) => ({ nom: `${f.carnet}|${f.nom}`, titre: f.titre, source: f.source })) };
 }
 
 function adressePage(c, rang) {
   if (c.favoris) {
     const f = c.favoris[rang];
-    return `/api/kneeboard/${encodeURIComponent(f.carnet)}/${f.rang}`;
+    return `${f.url}/${f.rang}`;
   }
   return `${c.url}/${rang}`;
+}
+
+// L'image d'une page : son adresse, plus son nom. Une page retirée du
+// bloc-notes décale les suivantes, et la même adresse désignerait une autre
+// image que le navigateur croirait déjà avoir.
+function imagePage(c, rang, vignette = false) {
+  return `${adressePage(c, rang)}?${vignette ? 'vignette=1&' : ''}v=${encodeURIComponent(nomDePage(c, rang))}`;
 }
 
 // La page affichée, telle qu'un favori la désigne.
 function pageAffichee() {
   if (!carnet || carnet.direct || !carnet.pages) return null;
   if (carnet.favoris) return carnet.favoris[page];
-  return { carnet: carnet.id, rang: page, titre: `${carnet.titre} · ${page + 1}` };
+  const d = (carnet.details && carnet.details[page]) || {};
+  return { carnet: carnet.id, rang: page, nom: d.nom || '', titre: `${carnet.titre} · ${d.titre || page + 1}` };
+}
+
+function memeFavori(f, p) {
+  return f.carnet === p.carnet && (typeof f.nom === 'string' ? f.nom === p.nom : f.rang === p.rang);
 }
 
 function majFavori() {
@@ -1645,7 +1799,7 @@ function majFavori() {
   const p = pageAffichee();
   b.hidden = !p;
   if (!p) return;
-  const marque = lireFavoris().some((f) => f.carnet === p.carnet && f.rang === p.rang);
+  const marque = lireFavoris().some((f) => memeFavori(f, p));
   b.textContent = marque ? '★' : '☆';
   b.classList.toggle('actif', marque);
 }
@@ -1654,16 +1808,805 @@ function basculerFavori() {
   const p = pageAffichee();
   if (!p) return;
   const favoris = lireFavoris();
-  const i = favoris.findIndex((f) => f.carnet === p.carnet && f.rang === p.rang);
+  const i = favoris.findIndex((f) => memeFavori(f, p));
   if (i >= 0) favoris.splice(i, 1);
-  else favoris.push(p);
+  else favoris.push({ carnet: p.carnet, nom: p.nom, titre: p.titre });
   retenir('kneeboard.favoris', JSON.stringify(favoris));
   // Le carnet des favoris change : la liste est refaite, la page reste.
   const ici = carnet.id;
   if (ici === 'favoris') page = Math.min(page, Math.max(0, favoris.length - 1));
   retenir('carnet', favoris.length || ici !== 'favoris' ? ici : 'avion');
   retenir('page', page);
+  retenir('page.nom', nomDePage(carnet, page));
   chargerCarnets();
+}
+
+// --------------------------------------------------------------- la feuille
+// La page se manipule comme une feuille : pincer pour zoomer (×6 au plus),
+// glisser pour s'y déplacer une fois zoomée, double appui au milieu pour
+// zoomer là où l'on touche (n'importe où, zoomée, pour revenir à la page
+// entière), molette ou pincement du pavé tactile sur un PC. Tournée par
+// quart de tour (planches d'approche en paysage), retenue pour chaque page.
+// Page entière, le balayage et les tiers gauche / droit tournent la page
+// comme avant ; zoomée, le doigt la déplace. Le kneeboard de DCS en direct se
+// zoome de même, sans rotation.
+
+const ZOOM_MAX = 6;
+const ZOOM_DOUBLE_APPUI = 2.5;
+const MARGE_FEUILLE = 8;            // = --marge
+const vue = { s: 1, tx: 0, ty: 0, rot: 0 };
+const feuille = { w: 0, h: 0, nw: 0, nh: 0, cle: '' };
+
+function borne(x, min, max) { return Math.min(max, Math.max(min, x)); }
+
+function rectVue() { return $('#kb-vue').getBoundingClientRect(); }
+
+function chargerFeuille(adresse, image) {
+  const img = $('#kb-image');
+  feuille.cle = cleVue();
+  vue.rot = lireRotation(feuille.cle);
+  const pret = () => {
+    feuille.nw = img.naturalWidth || 1;
+    feuille.nh = img.naturalHeight || 1;
+    ajusterFeuille();
+  };
+  img.onload = pret;
+  if (img.getAttribute('src') === image && img.complete && img.naturalWidth) pret();
+  else img.src = image;
+  chargerTraits(adresse);
+}
+
+// Rotation retenue par page, d'où qu'on l'ouvre (favori ou carnet).
+function cleVue() {
+  const p = pageAffichee();
+  return p ? `${p.carnet}|${p.nom || p.rang}` : '';
+}
+
+function lireRotation(cle) {
+  try {
+    const r = JSON.parse(lire('kneeboard.rotations', '{}'))[cle];
+    return [0, 90, 180, 270].includes(r) ? r : 0;
+  } catch { return 0; }
+}
+
+function retenirRotation(cle, rot) {
+  let toutes = {};
+  try { toutes = JSON.parse(lire('kneeboard.rotations', '{}')) || {}; } catch { toutes = {}; }
+  delete toutes[cle];
+  if (rot) toutes[cle] = rot;
+  const cles = Object.keys(toutes);
+  for (const vieille of cles.slice(0, Math.max(0, cles.length - 300))) delete toutes[vieille];
+  retenir('kneeboard.rotations', JSON.stringify(toutes));
+}
+
+function tournerQuart() {
+  if (!carnet || carnet.direct || !feuille.nw) return;
+  vue.rot = (vue.rot + 90) % 360;
+  retenirRotation(feuille.cle, vue.rot);
+  remettreVue(false);
+  ajusterFeuille();
+}
+
+// La feuille à la plus grande taille qui tienne, tournée comprise.
+function ajusterFeuille() {
+  if (!feuille.nw || $('#kb-feuille').hidden) return;
+  const r = rectVue();
+  const lv = Math.max(40, r.width - 2 * MARGE_FEUILLE);
+  const hv = Math.max(40, r.height - 2 * MARGE_FEUILLE);
+  const a = feuille.nw / feuille.nh;
+  const couchee = vue.rot % 180 !== 0;
+  feuille.w = couchee ? Math.min(hv, lv * a) : Math.min(lv, hv * a);
+  feuille.h = feuille.w / a;
+  const f = $('#kb-feuille');
+  f.style.width = `${feuille.w}px`;
+  f.style.height = `${feuille.h}px`;
+  dimensionnerTraits();
+  borner();
+  appliquerVue();
+}
+
+// Zoomée, la page ne peut pas sortir de la vue : ses bords s'arrêtent aux
+// bords de la vue.
+function borner() {
+  const r = rectVue();
+  const direct = carnet && carnet.direct;
+  const [lp, hp] = direct ? [r.width, r.height]
+    : (vue.rot % 180 ? [feuille.h, feuille.w] : [feuille.w, feuille.h]);
+  const mx = Math.max(0, (vue.s * lp - (r.width - 2 * MARGE_FEUILLE)) / 2);
+  const my = Math.max(0, (vue.s * hp - (r.height - 2 * MARGE_FEUILLE)) / 2);
+  vue.tx = borne(vue.tx, -mx, mx);
+  vue.ty = borne(vue.ty, -my, my);
+}
+
+function appliquerVue() {
+  const r = rectVue();
+  if (carnet && carnet.direct) {
+    $('#kb-direct').style.transform = vue.s > 1
+      ? `translate(${vue.tx}px, ${vue.ty}px) scale(${vue.s})` : '';
+  } else {
+    $('#kb-feuille').style.transform = `translate(${r.width / 2 + vue.tx}px, ${r.height / 2 + vue.ty}px) `
+      + `rotate(${vue.rot}deg) scale(${vue.s}) translate(${-feuille.w / 2}px, ${-feuille.h / 2}px)`;
+  }
+  const b = $('#kb-ajuster');
+  b.hidden = vue.s < 1.02;
+  b.textContent = `${Math.round(vue.s * 100)} %`;
+  planifierNettete();
+}
+
+function remettreVue(anime) {
+  vue.s = 1;
+  vue.tx = 0;
+  vue.ty = 0;
+  if (anime) animerVue();
+  appliquerVue();
+}
+
+// Le double appui glisse jusqu'au zoom voulu au lieu d'y sauter.
+function animerVue() {
+  for (const el of [$('#kb-feuille'), $('#kb-direct')]) {
+    el.classList.add('anime');
+    setTimeout(() => el.classList.remove('anime'), 220);
+  }
+}
+
+// Zoom autour d'un point de la vue (x, y), qui reste sous le doigt.
+function zoomerAutour(x, y, s) {
+  const r = rectVue();
+  s = borne(s, 1, ZOOM_MAX);
+  const k = s / vue.s;
+  vue.tx = x - r.width / 2 - k * (x - r.width / 2 - vue.tx);
+  vue.ty = y - r.height / 2 - k * (y - r.height / 2 - vue.ty);
+  vue.s = s;
+  if (s === 1) { vue.tx = 0; vue.ty = 0; }
+  borner();
+  appliquerVue();
+}
+
+// Un point de l'écran, en coordonnées de la page (0..1), zoom et rotation
+// défaits : le trait suit la page, quelle que soit la façon de la regarder.
+function versPage(clientX, clientY) {
+  const r = rectVue();
+  const qx = clientX - r.left - r.width / 2 - vue.tx;
+  const qy = clientY - r.top - r.height / 2 - vue.ty;
+  const a = (-vue.rot * Math.PI) / 180;
+  const x = qx * Math.cos(a) - qy * Math.sin(a);
+  const y = qx * Math.sin(a) + qy * Math.cos(a);
+  return [(x / vue.s + feuille.w / 2) / feuille.w, (y / vue.s + feuille.h / 2) / feuille.h];
+}
+
+// --------------------------------------------------------------- annotations
+// Demande d'un pilote, 10/11/2026 : « des planchettes éditables depuis
+// l'application tout en étant en jeu ». ✎ passe la page en annotation :
+// stylo, surligneur, gomme (le trait entier), trois épaisseurs, six
+// couleurs. Un doigt écrit, deux doigts zooment et déplacent ; au stylet
+// (Apple Pencil…), le doigt ne fait plus que déplacer, la paume posée
+// n'écrit pas. Les traits sont gardés sur le PC (annotations.py), en
+// coordonnées de page : justes à tout zoom, sur toute tablette.
+
+const OPACITE_SURLIGNEUR = 0.35;    // la même que le PC (annotations.py)
+const EPAISSEURS = { fin: 0.003, moyen: 0.006, epais: 0.012 };       // en largeur de page
+const EPAISSEURS_SURLIGNEUR = { fin: 0.016, moyen: 0.03, epais: 0.05 };
+const ANNULATIONS_MAX = 100;
+const RAYON_GOMME_PX = 14;
+
+const encre = {
+  actif: false, outil: 'stylo', couleur: lire('encre.couleur', '#d62828'),
+  epaisseur: lire('encre.epaisseur', 'moyen'), traits: [], adresse: null,
+  annuler: [], retablir: [], sale: false, jeton: 0, qualite: 1,
+};
+let sauvegardePrevue = null;
+let stylet = false;                 // un stylet vu : le doigt ne dessine plus
+
+function annotable() {
+  return carnet && !carnet.direct && carnet.pages > 0 && carnet.id !== 'envoyees';
+}
+
+function entrerEncre() {
+  if (!annotable()) return;
+  encre.actif = true;
+  $('#kb-encre').hidden = false;
+  $('#kb-annoter').classList.add('actif');
+  $('#kb-vue').classList.add('encre');
+  majBoutonsEncre();
+  if (lire('encre.aide', '') !== '1') {
+    retenir('encre.aide', '1');
+    avis(tr('Un doigt écrit, deux doigts zooment et déplacent la page. Au stylet, le doigt ne fait que déplacer.'));
+  }
+  // La barre d'outils prend de la hauteur : la feuille se réajuste.
+  requestAnimationFrame(ajusterFeuille);
+}
+
+function quitterEncre() {
+  encre.actif = false;
+  $('#kb-encre').hidden = true;
+  $('#kb-annoter').classList.remove('actif');
+  $('#kb-vue').classList.remove('encre');
+  enregistrerTraits();
+  requestAnimationFrame(ajusterFeuille);
+}
+
+function majBoutonsEncre() {
+  for (const b of document.querySelectorAll('#kb-outils button')) {
+    b.classList.toggle('actif', b.dataset.outil === encre.outil);
+  }
+  for (const b of document.querySelectorAll('#kb-couleurs button')) {
+    b.classList.toggle('actif', b.dataset.couleur === encre.couleur);
+  }
+  for (const b of document.querySelectorAll('#kb-epaisseurs button')) {
+    b.classList.toggle('actif', b.dataset.epaisseur === encre.epaisseur);
+  }
+  $('#kb-annuler').disabled = !encre.annuler.length;
+  $('#kb-retablir').disabled = !encre.retablir.length;
+  $('#kb-effacer').disabled = !encre.traits.length;
+}
+
+function epaisseurActuelle() {
+  const table = encre.outil === 'surligneur' ? EPAISSEURS_SURLIGNEUR : EPAISSEURS;
+  return table[encre.epaisseur] || table.moyen;
+}
+
+async function chargerTraits(adresse) {
+  const jeton = ++encre.jeton;
+  encre.adresse = adresse;
+  encre.traits = [];
+  encre.annuler = [];
+  encre.retablir = [];
+  encre.sale = false;
+  redessinerTraits();
+  majBoutonsEncre();
+  if (!adresse) return;
+  try {
+    const r = await fetch(`${adresse}/annotations`, { cache: 'no-store' });
+    if (!r.ok) return;
+    const d = await r.json();
+    if (jeton !== encre.jeton || !Array.isArray(d.traits)) return;
+    // Déjà écrit pendant le chargement : rien ne se perd.
+    encre.traits = d.traits.concat(encre.traits);
+    redessinerTraits();
+    majBoutonsEncre();
+  } catch { /* pas d'annotations lues : la page nue */ }
+}
+
+function planifierSauvegarde() {
+  encre.sale = true;
+  clearTimeout(sauvegardePrevue);
+  sauvegardePrevue = setTimeout(enregistrerTraits, 600);
+  majBoutonsEncre();
+}
+
+// Les traits de la page partent en entier, quelques instants après le
+// dernier : toute tablette les retrouve, la dernière à écrire a raison.
+async function enregistrerTraits() {
+  clearTimeout(sauvegardePrevue);
+  sauvegardePrevue = null;
+  if (!encre.sale || !encre.adresse) return true;
+  const adresse = encre.adresse;
+  const traits = encre.traits;
+  encre.sale = false;
+  try {
+    const r = await fetch(`${adresse}/annotations`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ traits }),
+    });
+    if (r.ok) return true;
+    let raison = '';
+    try { raison = (await r.json()).detail || ''; } catch { /* sans détail */ }
+    avis(tr('Annotations non enregistrées : {raison}', { raison: raison || r.status }));
+  } catch {
+    avis(tr('Annotations non enregistrées : serveur injoignable'));
+  }
+  if (adresse === encre.adresse) encre.sale = true;
+  return false;
+}
+
+// Les toiles des traits à la définition de l'écran, zoom compris (×4 au
+// plus) : un trait reste net quand on zoome dessus. Refaites une fois le
+// geste fini, pas à chaque image.
+function definitionTraits() {
+  const dpr = window.devicePixelRatio || 1;
+  const k = dpr * borne(vue.s, 1, 4);
+  return Math.min(k, 4096 / Math.max(1, feuille.w, feuille.h));
+}
+
+function dimensionnerTraits() {
+  const k = definitionTraits();
+  encre.qualite = k;
+  for (const t of [$('#kb-traits'), $('#kb-cours')]) {
+    const l = Math.max(1, Math.round(feuille.w * k));
+    const h = Math.max(1, Math.round(feuille.h * k));
+    if (t.width !== l || t.height !== h) {
+      t.width = l;
+      t.height = h;
+    }
+  }
+  redessinerTraits();
+}
+
+let nettetePrevue = null;
+function planifierNettete() {
+  clearTimeout(nettetePrevue);
+  nettetePrevue = setTimeout(() => {
+    if (Math.abs(definitionTraits() / encre.qualite - 1) > 0.15) dimensionnerTraits();
+  }, 180);
+}
+
+function tracer(ctx, trait) {
+  const l = ctx.canvas.width;
+  const h = ctx.canvas.height;
+  const pts = trait.points;
+  ctx.save();
+  ctx.globalAlpha = trait.outil === 'surligneur' ? OPACITE_SURLIGNEUR : 1;
+  ctx.strokeStyle = trait.couleur;
+  ctx.fillStyle = trait.couleur;
+  ctx.lineWidth = Math.max(1, trait.epaisseur * l);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  if (pts.length === 1) {
+    ctx.arc(pts[0][0] * l, pts[0][1] * h, ctx.lineWidth / 2, 0, 2 * Math.PI);
+    ctx.fill();
+  } else {
+    // Courbe passant par le milieu de chaque segment : un trait lissé.
+    ctx.moveTo(pts[0][0] * l, pts[0][1] * h);
+    for (let i = 1; i < pts.length - 1; i += 1) {
+      const mx = ((pts[i][0] + pts[i + 1][0]) / 2) * l;
+      const my = ((pts[i][1] + pts[i + 1][1]) / 2) * h;
+      ctx.quadraticCurveTo(pts[i][0] * l, pts[i][1] * h, mx, my);
+    }
+    const fin = pts[pts.length - 1];
+    ctx.lineTo(fin[0] * l, fin[1] * h);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function redessinerTraits() {
+  const t = $('#kb-traits');
+  const ctx = t.getContext('2d');
+  ctx.clearRect(0, 0, t.width, t.height);
+  for (const trait of encre.traits) tracer(ctx, trait);
+}
+
+// Le trait en cours sur sa propre toile, redessiné en entier à chaque image :
+// le surligneur ne fonce pas là où il repasse.
+let coursPrevu = false;
+function dessinerCours() {
+  if (coursPrevu) return;
+  coursPrevu = true;
+  requestAnimationFrame(() => {
+    coursPrevu = false;
+    const t = $('#kb-cours');
+    const ctx = t.getContext('2d');
+    ctx.clearRect(0, 0, t.width, t.height);
+    if (geste && geste.type === 'tracer' && geste.trait) tracer(ctx, geste.trait);
+  });
+}
+
+function effacerCours() {
+  const t = $('#kb-cours');
+  t.getContext('2d').clearRect(0, 0, t.width, t.height);
+}
+
+function memoriserPourAnnuler() {
+  encre.annuler.push(encre.traits.slice());
+  if (encre.annuler.length > ANNULATIONS_MAX) encre.annuler.shift();
+  encre.retablir = [];
+}
+
+function annulerTrait() {
+  if (!encre.annuler.length) return;
+  encre.retablir.push(encre.traits);
+  encre.traits = encre.annuler.pop();
+  redessinerTraits();
+  planifierSauvegarde();
+}
+
+function retablirTrait() {
+  if (!encre.retablir.length) return;
+  encre.annuler.push(encre.traits);
+  encre.traits = encre.retablir.pop();
+  redessinerTraits();
+  planifierSauvegarde();
+}
+
+function effacerPage() {
+  if (!encre.traits.length) return;
+  memoriserPourAnnuler();
+  encre.traits = [];
+  redessinerTraits();
+  planifierSauvegarde();
+}
+
+const r4 = (x) => Math.round(x * 10000) / 10000;
+
+function commencerTrait(e) {
+  const [u, v] = versPage(e.clientX, e.clientY);
+  if (encre.outil === 'gomme') {
+    geste = { type: 'tracer', id: e.pointerId, gomme: true, memorise: false };
+    gommer(u, v);
+    return;
+  }
+  geste = { type: 'tracer', id: e.pointerId, debut: performance.now(),
+    trait: { outil: encre.outil, couleur: encre.couleur, epaisseur: epaisseurActuelle(),
+      points: [[r4(u), r4(v)]] } };
+  dessinerCours();
+}
+
+function prolongerTrait(e) {
+  const evenements = (e.getCoalescedEvents && e.getCoalescedEvents()) || [];
+  for (const ev of evenements.length ? evenements : [e]) {
+    const [u, v] = versPage(ev.clientX, ev.clientY);
+    if (geste.gomme) { gommer(u, v); continue; }
+    const pts = geste.trait.points;
+    const d = pts[pts.length - 1];
+    // Moins d'un pixel et demi à l'écran : le point n'apporte rien.
+    if (Math.hypot((u - d[0]) * feuille.w * vue.s, (v - d[1]) * feuille.h * vue.s) < 1.5) continue;
+    if (pts.length < 4000) pts.push([r4(u), r4(v)]);
+  }
+  if (!geste.gomme) dessinerCours();
+}
+
+function finirTrait(annule) {
+  const g = geste;
+  geste = null;
+  effacerCours();
+  if (annule || g.gomme) return;
+  memoriserPourAnnuler();
+  encre.traits.push(g.trait);
+  tracer($('#kb-traits').getContext('2d'), g.trait);
+  planifierSauvegarde();
+}
+
+// Distance d'un point à un segment, en pixels de la feuille.
+function distanceSegment(px, py, a, b) {
+  const ax = a[0] * feuille.w; const ay = a[1] * feuille.h;
+  const bx = b[0] * feuille.w; const by = b[1] * feuille.h;
+  const dx = bx - ax; const dy = by - ay;
+  const l2 = dx * dx + dy * dy;
+  const t = l2 ? borne(((px - ax) * dx + (py - ay) * dy) / l2, 0, 1) : 0;
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+// La gomme retire les traits entiers qu'elle touche.
+function gommer(u, v) {
+  const px = u * feuille.w;
+  const py = v * feuille.h;
+  const rayon = RAYON_GOMME_PX / vue.s;
+  const touches = (trait) => {
+    const marge = rayon + (trait.epaisseur * feuille.w) / 2;
+    const pts = trait.points;
+    if (pts.length === 1) return distanceSegment(px, py, pts[0], pts[0]) <= marge;
+    for (let i = 1; i < pts.length; i += 1) {
+      if (distanceSegment(px, py, pts[i - 1], pts[i]) <= marge) return true;
+    }
+    return false;
+  };
+  const restants = encre.traits.filter((t) => !touches(t));
+  if (restants.length === encre.traits.length) return;
+  if (!geste.memorise) { memoriserPourAnnuler(); geste.memorise = true; }
+  encre.traits = restants;
+  redessinerTraits();
+  planifierSauvegarde();
+}
+
+// --------------------------------------------------------------- gestes
+// Un seul jeu d'écouteurs pour tout : écrire, gommer, pincer, déplacer,
+// balayer, toucher. Les doigts posés sont suivis un par un.
+
+const pointeurs = new Map();        // pointerId → { x, y, type }
+let geste = null;
+let dernierAppui = null;            // pour reconnaître le double appui
+
+// Les doigts (et la souris) posés : un stylet ne pince pas.
+function doigts() {
+  return [...pointeurs.entries()].filter(([, p]) => p.type !== 'pen');
+}
+
+function commencerPincement(deux) {
+  if (geste && geste.type === 'tracer') finirTrait(true);
+  const [a, b] = deux.map(([, p]) => p);
+  const r = rectVue();
+  geste = { type: 'pincer', ids: deux.map(([id]) => id), d0: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+    m0: [(a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top], s0: vue.s, tx0: vue.tx, ty0: vue.ty };
+}
+
+function suivrePincement() {
+  const [a, b] = geste.ids.map((id) => pointeurs.get(id));
+  if (!a || !b) return;
+  const r = rectVue();
+  const m = [(a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top];
+  const s = borne((geste.s0 * Math.hypot(a.x - b.x, a.y - b.y)) / geste.d0, 1, ZOOM_MAX);
+  const k = s / geste.s0;
+  vue.s = s;
+  vue.tx = m[0] - r.width / 2 - k * (geste.m0[0] - r.width / 2 - geste.tx0);
+  vue.ty = m[1] - r.height / 2 - k * (geste.m0[1] - r.height / 2 - geste.ty0);
+  borner();
+  appliquerVue();
+}
+
+function appuiSimple(e) {
+  const r = rectVue();
+  const x = e.clientX - r.left;
+  const y = e.clientY - r.top;
+  const maintenant = performance.now();
+  const double = dernierAppui && maintenant - dernierAppui.t < 320
+    && Math.hypot(e.clientX - dernierAppui.x, e.clientY - dernierAppui.y) < 40;
+  dernierAppui = double ? null : { t: maintenant, x: e.clientX, y: e.clientY };
+  if (vue.s > 1.02) {
+    if (double) remettreVue(true);
+    return;
+  }
+  // En annotation (doigt qui ne dessine pas, au stylet) : pas de page
+  // tournée par mégarde, seulement le zoom.
+  if (encre.actif) {
+    if (double) {
+      animerVue();
+      zoomerAutour(x, y, ZOOM_DOUBLE_APPUI);
+    }
+    return;
+  }
+  if (x < r.width / 3) tourner(-1);
+  else if (x > (2 * r.width) / 3) tourner(1);
+  else if (double) {
+    animerVue();
+    zoomerAutour(x, y, ZOOM_DOUBLE_APPUI);
+  }
+}
+
+function brancherGestesKneeboard() {
+  const vueEl = $('#kb-vue');
+  vueEl.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button')) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (e.pointerType === 'pen') stylet = true;
+    try { vueEl.setPointerCapture(e.pointerId); } catch { /* déjà relâché */ }
+    pointeurs.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+    // Le stylet écrit toujours, paume posée ou pas.
+    if (e.pointerType === 'pen' && encre.actif && annotable()) {
+      if (geste && geste.type === 'tracer') finirTrait(false);
+      commencerTrait(e);
+      return;
+    }
+    // Le stylet écrit : la paume qui se pose ne fait rien.
+    if (geste && geste.type === 'tracer' && (pointeurs.get(geste.id) || {}).type === 'pen') return;
+    const poses = doigts();
+    if (poses.length === 2) { commencerPincement(poses); return; }
+    if (poses.length > 2) return;
+    // Un doigt n'écrit que tant qu'aucun stylet n'a été vu.
+    const ecrit = encre.actif && annotable() && (e.pointerType !== 'touch' || !stylet);
+    if (ecrit) { commencerTrait(e); return; }
+    geste = { type: 'un', id: e.pointerId, x0: e.clientX, y0: e.clientY, tx0: vue.tx, ty0: vue.ty };
+  });
+  vueEl.addEventListener('pointermove', (e) => {
+    const p = pointeurs.get(e.pointerId);
+    if (!p) return;
+    p.x = e.clientX;
+    p.y = e.clientY;
+    if (!geste) return;
+    if (geste.type === 'pincer') suivrePincement();
+    else if (geste.type === 'tracer' && geste.id === e.pointerId) prolongerTrait(e);
+    else if (geste.type === 'un' && geste.id === e.pointerId && vue.s > 1.02) {
+      vue.tx = geste.tx0 + e.clientX - geste.x0;
+      vue.ty = geste.ty0 + e.clientY - geste.y0;
+      borner();
+      appliquerVue();
+    }
+  });
+  const relacher = (e, annule) => {
+    if (!pointeurs.has(e.pointerId)) return;
+    pointeurs.delete(e.pointerId);
+    if (!geste) return;
+    if (geste.type === 'pincer') {
+      // Un doigt levé : l'autre ne fait plus rien jusqu'à ce qu'il se lève.
+      if (geste.ids.includes(e.pointerId)) geste = doigts().length ? { type: 'fini' } : null;
+      return;
+    }
+    if (geste.type === 'fini') {
+      if (!doigts().length) geste = null;
+      return;
+    }
+    if (geste.type === 'tracer') {
+      if (geste.id === e.pointerId) finirTrait(annule);
+      return;
+    }
+    if (geste.type !== 'un' || geste.id !== e.pointerId) return;
+    const g = geste;
+    geste = null;
+    if (annule) return;
+    const dx = e.clientX - g.x0;
+    const dy = e.clientY - g.y0;
+    if (vue.s <= 1.02 && !encre.actif && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) {
+      tourner(dx < 0 ? 1 : -1);
+    } else if (Math.abs(dx) < 10 && Math.abs(dy) < 10) {
+      appuiSimple(e);
+    }
+  };
+  vueEl.addEventListener('pointerup', (e) => relacher(e, false));
+  vueEl.addEventListener('pointercancel', (e) => relacher(e, true));
+  vueEl.addEventListener('wheel', (e) => {
+    if (!carnet || (!carnet.direct && !feuille.nw)) return;
+    e.preventDefault();
+    const r = rectVue();
+    zoomerAutour(e.clientX - r.left, e.clientY - r.top,
+      vue.s * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)));
+  }, { passive: false });
+  vueEl.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+
+// --------------------------------------------------------------- sommaire
+// Le numéro de page ouvre le carnet en vignettes ; la recherche cherche
+// dans tous les carnets à la fois, par titre ou provenance, accents ou pas.
+
+function sansAccents(texte) {
+  return texte.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+}
+
+function ouvrirSommaire() {
+  if (!carnet || carnet.direct) return;
+  enregistrerTraits();
+  $('#kb-chercher').value = '';
+  $('#kb-sommaire').hidden = false;
+  remplirSommaire();
+}
+
+function fermerSommaire() {
+  $('#kb-sommaire').hidden = true;
+  $('#kb-som-liste').textContent = '';
+}
+
+function remplirSommaire() {
+  const recherche = sansAccents($('#kb-chercher').value.trim());
+  const liste = $('#kb-som-liste');
+  liste.textContent = '';
+  const groupes = recherche ? carnets.filter((c) => !c.direct && c.id !== 'favoris') : [carnet];
+  let n = 0;
+  for (const c of groupes) {
+    const pages = (c.details || []).map((d, i) => ({ d, i })).filter(({ d }) => !recherche
+      || sansAccents(`${d.titre} ${PROVENANCES[d.source] || ''}`).includes(recherche));
+    if (!pages.length) continue;
+    if (recherche) liste.append(element('li', 'kb-som-groupe', c.titre));
+    for (const { d, i } of pages) {
+      if (n >= 300) break;
+      n += 1;
+      liste.append(vignetteSommaire(c, i, d));
+    }
+  }
+  if (!n) liste.append(element('li', 'kb-som-rien', tr('Aucune page ne correspond.')));
+  $('#kb-som-bloc').hidden = recherche !== '' || carnet.id !== 'bloc';
+  const info = $('#kb-som-info');
+  info.textContent = '';
+  if (rangement) {
+    info.append(tr('Tes pages pour cet appareil : '), element('code', '', rangement.dossier));
+    if (rangement.mal_nommes.length) info.append(element('span', 'kb-som-alerte', ` ${texteMalNommes()}`));
+  }
+}
+
+function vignetteSommaire(c, i, d) {
+  const li = element('li', `kb-som-page${c === carnet && i === page ? ' actuelle' : ''}`);
+  const aller = element('button', 'kb-som-aller');
+  const img = element('img');
+  img.loading = 'lazy';
+  img.alt = '';
+  img.draggable = false;
+  img.src = imagePage(c, i, true);
+  aller.append(img, element('span', 'kb-som-titre', d.titre || String(i + 1)),
+    element('span', 'kb-som-source', PROVENANCES[d.source] || ''));
+  aller.addEventListener('click', () => {
+    fermerSommaire();
+    carnet = c;
+    page = i;
+    $('#kb-carnet').value = c.id;
+    afficherPage();
+  });
+  li.append(aller);
+  if (c.id === 'bloc' || c.id === 'envoyees') {
+    const retirer = element('button', 'kb-som-retirer', '✕');
+    retirer.setAttribute('aria-label', c.id === 'bloc' ? tr('Retirer la page du bloc-notes')
+      : tr('Retirer la page de DCS'));
+    confirmer(retirer, () => retirerPage(c, i));
+    li.append(retirer);
+  }
+  return li;
+}
+
+async function retirerPage(c, i) {
+  const url = c.id === 'bloc' ? `/api/bloc-notes/${i}` : `/api/kneeboard/envoyees/${i}`;
+  try {
+    const r = await fetch(url, { method: 'DELETE' });
+    if (!r.ok) throw new Error(String(r.status));
+  } catch {
+    avis(tr('Page non retirée : serveur injoignable'));
+    return;
+  }
+  if (c === carnet && page >= i) page = Math.max(0, page - (page > i ? 1 : 0));
+  await chargerCarnets({ impose: c.id, rang: Math.min(page, Math.max(0, c.pages - 2)), memoriser: true });
+  if (!$('#kb-sommaire').hidden) remplirSommaire();
+}
+
+// --------------------------------------------------------------- bloc-notes
+
+async function ajouterAuBloc(fond) {
+  let reponse;
+  try {
+    const r = await fetch('/api/bloc-notes', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fond }),
+    });
+    reponse = await r.json();
+    if (!r.ok) { avis(String(reponse.detail || r.status)); return; }
+  } catch {
+    avis(tr('Page non ajoutée : serveur injoignable'));
+    return;
+  }
+  fermerSommaire();
+  if (fond === 'instantane') avis(tr('Instantané ajouté au bloc-notes : ✎ pour l\'annoter.'));
+  await chargerCarnets({ impose: 'bloc', rang: reponse.rang, memoriser: true });
+}
+
+// La page et ses traits, envoyées dans le kneeboard de DCS (annotations.py).
+async function envoyerDansDcs() {
+  if (!annotable()) return;
+  await enregistrerTraits();
+  const bouton = $('#kb-dcs');
+  bouton.disabled = true;
+  try {
+    const r = await fetch(`${adressePage(carnet, page)}/dcs`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    });
+    const d = await r.json();
+    if (!r.ok) { avis(String(d.detail || r.status)); return; }
+    avis(tr('Envoyée dans le kneeboard de DCS : visible au prochain chargement de la mission (ou changement de place).'));
+    rafraichirCarnets();
+  } catch {
+    avis(tr('Envoi impossible : serveur injoignable'));
+  } finally {
+    bouton.disabled = false;
+  }
+}
+
+// --------------------------------------------------------------- petits outils
+
+let avisPrevu = null;
+function avis(texte) {
+  const a = $('#kb-avis');
+  a.textContent = texte;
+  a.hidden = false;
+  clearTimeout(avisPrevu);
+  avisPrevu = setTimeout(() => { a.hidden = true; }, 5000);
+}
+
+// Deux appuis pour ce qui ne se rattrape pas : pas de fenêtre de
+// confirmation, qui bloquerait la page en plein vol.
+function confirmer(bouton, action) {
+  let arme = null;
+  const original = bouton.textContent;
+  bouton.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (arme) {
+      clearTimeout(arme);
+      arme = null;
+      bouton.classList.remove('a-confirmer');
+      bouton.textContent = original;
+      action();
+      return;
+    }
+    bouton.classList.add('a-confirmer');
+    bouton.textContent = tr('Sûr ?');
+    arme = setTimeout(() => {
+      arme = null;
+      bouton.classList.remove('a-confirmer');
+      bouton.textContent = original;
+    }, 3000);
+  });
+}
+
+// --------------------------------------------------------------- mode nuit
+// Page assombrie aux couleurs inversées : le blanc d'une planche n'éblouit
+// plus en vol de nuit. Retenu sur chaque tablette.
+
+function appliquerNuit() {
+  const nuit = lire('kneeboard.nuit', '') === '1';
+  $('#kb-vue').classList.toggle('nuit', nuit);
+  $('#kb-nuit').classList.toggle('actif', nuit);
 }
 
 // --------------------------------------------------------------- kneeboard de DCS
@@ -1705,7 +2648,7 @@ async function suivreKneeboardDcs(kb) {
       toutRelacher();               // les écrans vont disparaître sous le doigt
       enKneeboard = true;
       appliquer();
-      await chargerCarnets(KNEEBOARD_DCS.id);
+      await chargerCarnets({ impose: KNEEBOARD_DCS.id });
     } else if (!carnet || !carnet.direct) {
       choisirCarnet(KNEEBOARD_DCS.id, false);
     }
@@ -1737,13 +2680,23 @@ function tourner(sens) {
 
 function brancherKneeboard() {
   $('#kb-carnet').addEventListener('change', (e) => {
-    carnet = carnets.find((c) => c.id === e.target.value) || null;
+    carnet = carnets.find((c) => c.id === e.target.value) || carnet;
     page = 0;
     afficherPage();
   });
   $('#kb-prec').addEventListener('click', () => tourner(-1));
   $('#kb-suiv').addEventListener('click', () => tourner(1));
+  $('#kb-num').addEventListener('click', ouvrirSommaire);
   $('#kb-favori').addEventListener('click', basculerFavori);
+  $('#kb-annoter').addEventListener('click', () => (encre.actif ? quitterEncre() : entrerEncre()));
+  $('#kb-tourner').addEventListener('click', tournerQuart);
+  $('#kb-nuit').addEventListener('click', () => {
+    retenir('kneeboard.nuit', lire('kneeboard.nuit', '') === '1' ? '' : '1');
+    appliquerNuit();
+  });
+  $('#kb-ajouter').addEventListener('click', () => ajouterAuBloc('lignes'));
+  $('#kb-instantane').addEventListener('click', () => ajouterAuBloc('instantane'));
+  $('#kb-ajuster').addEventListener('click', () => remettreVue(true));
   for (const b of document.querySelectorAll('#kb-sur button')) {
     b.addEventListener('click', () => {
       kneeboardSur = b.dataset.sur;
@@ -1754,26 +2707,66 @@ function brancherKneeboard() {
     });
   }
   construireKneeboardSur();
+  appliquerNuit();
 
-  // Balayage horizontal pour tourner la page ; un appui sur le tiers gauche
-  // ou droit fait de même, pour qui préfère taper que glisser.
-  const vue = $('#kb-vue');
-  let depart = null;
-  vue.addEventListener('pointerdown', (e) => { depart = { x: e.clientX, y: e.clientY }; });
-  vue.addEventListener('pointerup', (e) => {
-    if (!depart) return;
-    const dx = e.clientX - depart.x;
-    const dy = e.clientY - depart.y;
-    depart = null;
-    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) {
-      tourner(dx < 0 ? 1 : -1);
-    } else if (Math.abs(dx) < 10 && Math.abs(dy) < 10) {
-      const largeur = vue.getBoundingClientRect().width;
-      if (e.clientX < largeur / 3) tourner(-1);
-      else if (e.clientX > (2 * largeur) / 3) tourner(1);
+  // Outils d'annotation.
+  for (const b of document.querySelectorAll('#kb-outils button')) {
+    b.addEventListener('click', () => { encre.outil = b.dataset.outil; majBoutonsEncre(); });
+  }
+  for (const b of document.querySelectorAll('#kb-couleurs button')) {
+    b.style.setProperty('--teinte', b.dataset.couleur);
+    b.addEventListener('click', () => {
+      encre.couleur = b.dataset.couleur;
+      if (encre.outil === 'gomme') encre.outil = 'stylo';
+      retenir('encre.couleur', encre.couleur);
+      majBoutonsEncre();
+    });
+  }
+  for (const b of document.querySelectorAll('#kb-epaisseurs button')) {
+    b.addEventListener('click', () => {
+      encre.epaisseur = b.dataset.epaisseur;
+      retenir('encre.epaisseur', encre.epaisseur);
+      majBoutonsEncre();
+    });
+  }
+  $('#kb-annuler').addEventListener('click', annulerTrait);
+  $('#kb-retablir').addEventListener('click', retablirTrait);
+  confirmer($('#kb-effacer'), effacerPage);
+  $('#kb-dcs').addEventListener('click', envoyerDansDcs);
+  $('#kb-fini').addEventListener('click', quitterEncre);
+
+  // Sommaire.
+  $('#kb-chercher').placeholder = tr('Chercher une page');
+  $('#kb-chercher').addEventListener('input', remplirSommaire);
+  $('#kb-som-fermer').addEventListener('click', fermerSommaire);
+  for (const b of document.querySelectorAll('#kb-som-bloc button')) {
+    b.addEventListener('click', () => ajouterAuBloc(b.dataset.fond));
+  }
+
+  brancherGestesKneeboard();
+  window.addEventListener('resize', () => { if (enKneeboard) ajusterFeuille(); });
+  setInterval(rafraichirCarnets, PERIODE_CARNETS_MS);
+
+  // Au clavier, sur un PC : flèches pour tourner, Échap pour refermer,
+  // Ctrl+Z / Ctrl+Y pour annuler et rétablir un trait.
+  document.addEventListener('keydown', (e) => {
+    if (!enKneeboard || e.target.closest('input, select, textarea')) return;
+    if (e.key === 'Escape') {
+      if (!$('#kb-sommaire').hidden) fermerSommaire();
+      else if (encre.actif) quitterEncre();
+      else if (vue.s > 1) remettreVue(true);
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      if (e.shiftKey) retablirTrait(); else annulerTrait();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+      e.preventDefault();
+      retablirTrait();
+    } else if (e.key === 'ArrowLeft' && $('#kb-sommaire').hidden) {
+      tourner(-1);
+    } else if (e.key === 'ArrowRight' && $('#kb-sommaire').hidden) {
+      tourner(1);
     }
   });
-  vue.addEventListener('pointercancel', () => { depart = null; });
 
   // Un seul geste pour jeter un œil au kneeboard et revenir aux écrans.
   $('#bascule').addEventListener('click', () => {
@@ -1781,6 +2774,10 @@ function brancherKneeboard() {
     if (!enKneeboard) toutRelacher();
     enKneeboard = !enKneeboard;
     if (enKneeboard) chargerCarnets();
+    else {
+      quitterEncre();
+      fermerSommaire();
+    }
     appliquer();
   });
 }

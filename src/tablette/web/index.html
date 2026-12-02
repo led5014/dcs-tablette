@@ -44,10 +44,19 @@
   <div class="kb-barre">
     <select id="kb-carnet" aria-label="Carnet" data-t-aria></select>
     <button id="kb-prec" aria-label="Page précédente" data-t-aria>‹</button>
-    <span id="kb-num"></span>
+    <!-- Le numéro de page ouvre le sommaire du carnet. -->
+    <button id="kb-num" aria-label="Sommaire des pages" data-t-aria></button>
     <button id="kb-suiv" aria-label="Page suivante" data-t-aria>›</button>
     <!-- La page dans les favoris : retrouvée dans le carnet « Favoris ». -->
     <button id="kb-favori" class="kb-favori" aria-label="Page favorite" data-t-aria hidden>☆</button>
+    <button id="kb-annoter" class="kb-outil" aria-label="Annoter la page" data-t-aria hidden>✎</button>
+    <button id="kb-tourner" class="kb-outil" aria-label="Tourner la page d'un quart de tour" data-t-aria hidden>↻</button>
+    <button id="kb-nuit" class="kb-outil" aria-label="Mode nuit" data-t-aria>◐</button>
+    <!-- Bloc-notes : une page lignée de plus (les autres fonds au sommaire). -->
+    <button id="kb-ajouter" class="kb-outil" aria-label="Ajouter une page au bloc-notes" data-t-aria hidden>＋</button>
+    <!-- Kneeboard de DCS en direct : la page affichée devient une page du
+         bloc-notes, à annoter (carte de la mission, points, fréquences). -->
+    <button id="kb-instantane" class="kb-outil" aria-label="Instantané dans le bloc-notes" data-t-aria hidden>📷</button>
     <!-- Où va le kneeboard quand on l'ouvre dans DCS (RShift+K, K) : sur le
          PC comme d'habitude, ou ici, la tablette basculant d'elle-même. -->
     <nav id="kb-sur" aria-label="Kneeboard ouvert dans DCS : afficher sur" data-t-aria>
@@ -56,15 +65,63 @@
       <button data-sur="tablette" data-t>Tablette</button>
     </nav>
   </div>
+  <!-- Les outils d'annotation, le temps de l'annotation. -->
+  <div id="kb-encre" class="kb-encre" hidden>
+    <nav id="kb-outils" aria-label="Outil" data-t-aria>
+      <button data-outil="stylo" aria-label="Stylo" data-t-aria>✎</button>
+      <button data-outil="surligneur" aria-label="Surligneur" data-t-aria>▰</button>
+      <button data-outil="gomme" aria-label="Gomme" data-t-aria>⌫</button>
+    </nav>
+    <nav id="kb-couleurs" aria-label="Couleur" data-t-aria>
+      <button data-couleur="#d62828" aria-label="Rouge" data-t-aria></button>
+      <button data-couleur="#1d4ed8" aria-label="Bleu" data-t-aria></button>
+      <button data-couleur="#111111" aria-label="Noir" data-t-aria></button>
+      <button data-couleur="#15803d" aria-label="Vert" data-t-aria></button>
+      <button data-couleur="#f5c400" aria-label="Jaune" data-t-aria></button>
+      <button data-couleur="#ffffff" aria-label="Blanc" data-t-aria></button>
+    </nav>
+    <nav id="kb-epaisseurs" aria-label="Épaisseur" data-t-aria>
+      <button data-epaisseur="fin" aria-label="Trait fin" data-t-aria><i></i></button>
+      <button data-epaisseur="moyen" aria-label="Trait moyen" data-t-aria><i></i></button>
+      <button data-epaisseur="epais" aria-label="Trait épais" data-t-aria><i></i></button>
+    </nav>
+    <button id="kb-annuler" aria-label="Annuler" data-t-aria>↶</button>
+    <button id="kb-retablir" aria-label="Rétablir" data-t-aria>↷</button>
+    <button id="kb-effacer" aria-label="Effacer la page" data-t-aria>🗑</button>
+    <button id="kb-dcs" class="kb-texte" data-t>Envoyer dans DCS</button>
+    <button id="kb-fini" class="kb-texte" data-t>Terminé</button>
+  </div>
   <div id="kb-vue">
     <canvas id="kb-direct" aria-label="Kneeboard de DCS en direct" data-t-aria></canvas>
     <p id="kb-msg" data-t>En attente du kneeboard de DCS…</p>
-    <img id="kb-image" alt="Page de kneeboard" data-t-alt draggable="false">
+    <!-- La page et ses annotations : une feuille qu'on zoome, déplace et
+         tourne d'un bloc. -->
+    <div id="kb-feuille" hidden>
+      <img id="kb-image" alt="Page de kneeboard" data-t-alt draggable="false">
+      <canvas id="kb-traits"></canvas>
+      <canvas id="kb-cours"></canvas>
+    </div>
     <p id="kb-vide" hidden><span data-t>Aucune page à afficher.</span><br>
       <span data-t>Dépose des images PNG ou JPG dans</span>
-      <code>Saved Games\DCS\Kneeboard</code>
-      <span data-t>(ou son sous-dossier au nom de l'appareil), ou vole une mission qui en
-      embarque.</span></p>
+      <code id="kb-vide-dossier">Saved Games\DCS\Kneeboard</code><span data-t>, ou vole une mission qui en embarque.</span></p>
+    <!-- Zoomé : le taux, et un appui pour revenir à la page entière. -->
+    <button id="kb-ajuster" class="kb-ajuster" aria-label="Page entière" data-t-aria hidden></button>
+    <p id="kb-avis" class="kb-avis" role="status" hidden></p>
+  </div>
+  <!-- Le sommaire : les pages du carnet en vignettes, et une recherche dans
+       tous les carnets (« Batumi », « ILS »). -->
+  <div id="kb-sommaire" hidden>
+    <div class="kb-som-barre">
+      <input id="kb-chercher" type="search" autocomplete="off" placeholder="Chercher une page" aria-label="Chercher une page" data-t-aria>
+      <button id="kb-som-fermer" data-t>Fermer</button>
+    </div>
+    <div id="kb-som-bloc" class="kb-som-bloc" hidden>
+      <button data-fond="lignes" data-t>＋ Page lignée</button>
+      <button data-fond="quadrille" data-t>＋ Page quadrillée</button>
+      <button data-fond="blanc" data-t>＋ Page blanche</button>
+    </div>
+    <ul id="kb-som-liste"></ul>
+    <p id="kb-som-info" class="kb-som-info"></p>
   </div>
 </section>
 

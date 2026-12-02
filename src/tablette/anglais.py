@@ -135,6 +135,13 @@ SERVEUR = {
     # ------------------------------------------------------------ kneeboard.py
     "Kneeboard de l'avion": "Aircraft kneeboard",
     "Cartes : {carte}": "Charts: {carte}",
+    # ------------------------------------------------------------ annotations, bloc-notes
+    "Bloc-notes": "Notepad",
+    "Envoyées à DCS": "Sent to DCS",
+    "page déjà dans DCS": "page already in DCS",
+    "envoi impossible : {raison}": "could not send: {raison}",
+    "Kneeboard : {page} envoyée dans DCS ({appareil})": "Kneeboard: {page} sent to DCS ({appareil})",
+    "Kneeboard : {page} retirée de DCS": "Kneeboard: {page} removed from DCS",
 
     # ------------------------------------------------------------ captures.py, miroir.py
     "Capture recadrée sur l'écran principal : {nom}": "Screenshot cropped to the main display: {nom}",
@@ -833,8 +840,7 @@ PAGE = {
     "Page de kneeboard": "Kneeboard page",
     "Aucune page à afficher.": "No page to show.",
     "Dépose des images PNG ou JPG dans": "Drop PNG or JPG images into",
-    "(ou son sous-dossier au nom de l'appareil), ou vole une mission qui en embarque.":
-        "(or its subfolder named after the aircraft), or fly a mission that carries some.",
+    ", ou vole une mission qui en embarque.": ", or fly a mission that carries some.",
     "Diagnostic": "Diagnostics",
     "Vérifier": "Check",
     "Fermer": "Close",
@@ -1057,4 +1063,66 @@ PAGE = {
     # ------------------------------------------------------------ kneeboard : favoris
     "★ Favoris": "★ Favorites",
     "Page favorite": "Favorite page",
+    # ------------------------------------------------------------ kneeboard : la feuille
+    "Sommaire des pages": "Page index",
+    "Annoter la page": "Annotate the page",
+    "Tourner la page d'un quart de tour": "Rotate the page a quarter turn",
+    "Mode nuit": "Night mode",
+    "Ajouter une page au bloc-notes": "Add a page to the notepad",
+    "Instantané dans le bloc-notes": "Snapshot to the notepad",
+    "Page entière": "Whole page",
+    "Mission": "Mission",
+    "Module": "Module",
+    "DCS": "DCS",
+    "Tes pages": "Your pages",
+    "Carte": "Map",
+    "Bloc-notes": "Notepad",
+    "Envoyée à DCS": "Sent to DCS",
+    "DCS ne lit pas Kneeboard\\{dossiers} pour {appareil} : renomme-le {nom}.":
+        "DCS doesn't read Kneeboard\\{dossiers} for {appareil}: rename it {nom}.",
+    # ------------------------------------------------------------ kneeboard : annotations
+    "Outil": "Tool",
+    "Stylo": "Pen",
+    "Surligneur": "Highlighter",
+    "Gomme": "Eraser",
+    "Couleur": "Colour",
+    "Rouge": "Red",
+    "Bleu": "Blue",
+    "Noir": "Black",
+    "Vert": "Green",
+    "Jaune": "Yellow",
+    "Blanc": "White",
+    "Épaisseur": "Thickness",
+    "Trait fin": "Thin line",
+    "Trait moyen": "Medium line",
+    "Trait épais": "Thick line",
+    "Annuler": "Undo",
+    "Rétablir": "Redo",
+    "Effacer la page": "Clear the page",
+    "Envoyer dans DCS": "Send to DCS",
+    "Terminé": "Done",
+    "Sûr ?": "Sure?",
+    "Un doigt écrit, deux doigts zooment et déplacent la page. Au stylet, le doigt ne fait que "
+    "déplacer.":
+        "One finger writes, two fingers zoom and move the page. With a stylus, fingers only "
+        "move it.",
+    "Annotations non enregistrées : {raison}": "Annotations not saved: {raison}",
+    "Annotations non enregistrées : serveur injoignable": "Annotations not saved: server unreachable",
+    "Envoyée dans le kneeboard de DCS : visible au prochain chargement de la mission (ou "
+    "changement de place).":
+        "Sent to the DCS kneeboard: visible the next time the mission loads (or when you change "
+        "seat).",
+    "Envoi impossible : serveur injoignable": "Could not send: server unreachable",
+    # ------------------------------------------------------------ kneeboard : sommaire, bloc-notes
+    "Chercher une page": "Search for a page",
+    "Aucune page ne correspond.": "No page matches.",
+    "Tes pages pour cet appareil : ": "Your pages for this aircraft: ",
+    "＋ Page lignée": "＋ Lined page",
+    "＋ Page quadrillée": "＋ Squared page",
+    "＋ Page blanche": "＋ Blank page",
+    "Retirer la page du bloc-notes": "Remove the page from the notepad",
+    "Retirer la page de DCS": "Remove the page from DCS",
+    "Page non retirée : serveur injoignable": "Page not removed: server unreachable",
+    "Page non ajoutée : serveur injoignable": "Page not added: server unreachable",
+    "Instantané ajouté au bloc-notes : ✎ pour l'annoter.": "Snapshot added to the notepad: ✎ to annotate it.",
 }
